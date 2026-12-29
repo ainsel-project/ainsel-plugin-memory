@@ -1,18 +1,13 @@
 apiVersion: v2
 name: memory
-description: Memory plugin for AInsel (agent memory via mem0, and a look into it from AInsel)
+description: >-
+  Memory plugin for AInsel (agent memory via mem0, and a look into it from
+  AInsel)
 type: application
 version: 0.1.0
-appVersion: "0.1.0"
-
-# The bundled mem0 server, off by default (condition: mem0.enabled). When it is
-# on, the parent points $MEM0_URL at the subchart's own Service instead of
-# requiring mem0.url. The subchart is mirrored from the maintained upstream into
-# the same OCI registry this chart is pulled from (see
-# .github/workflows/mirror-mem0.yml), so installing the packaged chart needs no
-# access to the upstream source.
+appVersion: 0.1.0
 dependencies:
   - name: mem0
-    version: "0.2.2"
-    repository: "oci://ghcr.io/ainsel-project/charts"
+    version: 0.2.2
+    repository: oci://ghcr.io/ainsel-project/charts
     condition: mem0.enabled

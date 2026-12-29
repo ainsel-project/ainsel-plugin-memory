@@ -7,9 +7,29 @@
   "ui": {
     "entry": "/ui/index.js",
     "pages": [
-      { "path": "/", "label": "Memories", "section": "Observability", "icon": "brain", "component": "MemoriesPage" },
-      { "path": "/setup", "label": "Setup", "section": "Observability", "icon": "settings", "component": "SetupPage", "visibility": "admin" },
-      { "path": "/dreaming", "label": "Dreaming", "section": "Observability", "icon": "moon", "component": "DreamingPage", "visibility": "admin" }
+      {
+        "path": "/",
+        "label": "Memories",
+        "section": "Observability",
+        "icon": "brain",
+        "component": "MemoriesPage"
+      },
+      {
+        "path": "/setup",
+        "label": "Setup",
+        "section": "Observability",
+        "icon": "settings",
+        "component": "SetupPage",
+        "visibility": "admin"
+      },
+      {
+        "path": "/dreaming",
+        "label": "Dreaming",
+        "section": "Observability",
+        "icon": "moon",
+        "component": "DreamingPage",
+        "visibility": "admin"
+      }
     ],
     "slots": {
       "invocation.panel": "MemoryInvocationPanel",
@@ -17,7 +37,9 @@
       "agent.panel": "MemoryAgentPanel"
     }
   },
-  "api": { "basePath": "/api" },
+  "api": {
+    "basePath": "/api"
+  },
   "mcp": {
     "path": "/mcp",
     "audience": {
@@ -52,5 +74,16 @@
       "path": "/skills/dreaming/SKILL.md"
     }
   ],
-  "permissions": ["agents:read", "agents:write", "agent-images:read", "agent-images:write", "personas:read", "skills:read", "invocations:read", "observability:read", "triggers:read", "triggers:write"]
+  "permissions": [
+    "agents:read",
+    "agents:write",
+    "agent-images:read",
+    "agent-images:write",
+    "personas:read",
+    "skills:read",
+    "invocations:read",
+    "observability:read",
+    "triggers:read",
+    "triggers:write"
+  ]
 }
