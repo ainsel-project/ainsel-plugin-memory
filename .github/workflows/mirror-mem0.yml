@@ -1,0 +1,273 @@
+name: Mirror mem0 chart
+
+# The plugin chart bundles the mem0 server as a Helm dependency (chart/Chart.yaml,
+# condition mem0.enabled). Upstream lives on a private git host that an
+# installer cannot reach at helm-install time, so the chart is mirrored into the
+# same OCI registry the plugin charts are pulled from. Run this whenever the
+# version pinned in chart/Chart.yaml changes -- the pin is only as good as a
+# mirror that carries it.
+#
+# Before publishing, the fetched chart is checked against the contract this
+# repo's templates rely on (the assertions below). Upstream renames or drops
+# anything there, and the mirror fails instead of shipping a subchart the
+# parent's helpers silently mis-render.
+#
+# This mirror is maintained internally. It reads its source from repository
+# configuration: the FORGEJO_HOST and FORGEJO_PATH variables and the
+# FORGEJO_READONLY_TOKEN secret point at the upstream chart repo, which is
+# private behind a read-only login. A clone that leaves them unset cannot run
+# this workflow -- the pre-flight step below says so plainly instead of failing
+# in a clone. To carry your own mirror, point them at your own mem0 chart
+# source; to skip the bundled server, use an external mem0 (mem0.enabled=false
+# with mem0.url) and nothing here is needed.
+#
+# Bootstrap: this workflow can only be dispatched from the default branch, so
+# the first mirror of a new pin is published either by hand (helm package +
+# helm push) or by dispatching this workflow after the pin has merged. Until
+# the mirror exists, chart/tests/render_test.sh renders against a local stub
+# and CI checks only this chart's own templates -- the mirror run below is
+# what first verifies the real subchart against the parent contract.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: mem0 chart version to mirror (must match the pin in chart/Chart.yaml)
+        required: true
+        default: "0.2.2"
+      ref:
+        description: upstream git ref to package (tag preferred over a branch)
+        required: true
+        default: "v0.2.2"
+
+permissions:
+  contents: read
+  packages: write   # push the mirrored chart to GHCR
+
+env:
+  # Sourced from repository variables, never hard-coded: a public repo must not
+  # render an internal host into every run log, and an outsider repoints the
+  # mirror by setting the vars, not by editing this file.
+  FORGEJO_HOST: ${{ vars.FORGEJO_HOST }}
+  FORGEJO_PATH: ${{ vars.FORGEJO_PATH }}
+  CHART_OCI: oci://ghcr.io/ainsel-project/charts
+
+jobs:
+  mirror:
+    name: Fetch, verify and publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Check the mirror configuration
+        env:
+          FORGEJO_READONLY_TOKEN: ${{ secrets.FORGEJO_READONLY_TOKEN }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "$FORGEJO_HOST" ] || missing="$missing FORGEJO_HOST (repository variable)"
+          [ -n "$FORGEJO_PATH" ] || missing="$missing FORGEJO_PATH (repository variable)"
+          [ -n "$FORGEJO_READONLY_TOKEN" ] || missing="$missing FORGEJO_READONLY_TOKEN (repository secret)"
+          [ -z "$missing" ] && exit 0
+          echo "::error::this mirror is maintained internally; unset:${missing# }" >&2
+          echo "Set the variables and secret above to your own mem0 chart source (a git host and owner/repo path readable by the token), or point at your own mirror: set the dependency repository in chart/Chart.yaml to your OCI registry, or run with an external mem0 (mem0.enabled=false, mem0.url=...) and no mirror at all." >&2
+          exit 1
+
+      # The pin in chart/Chart.yaml is what this workflow mirrors: a dispatch
+      # with a version nobody pinned is how two versions of "the bundled mem0"
+      # start existing. Refuse it here rather than in a confused install.
+      - name: Check the requested version against the pin
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          pin="$(awk '/- name: mem0/{f=1} f && /version:/{gsub(/[\"'\'']/,\"\",$2); print $2; exit}' chart/Chart.yaml)"
+          [ "$pin" = "$VERSION" ] || {
+            echo "::error::requested version $VERSION is not the pin in chart/Chart.yaml ($pin); bump the pin in the same PR that bumps this mirror" >&2
+            exit 1
+          }
+
+      - name: Fetch the upstream chart
+        env:
+          REF: ${{ inputs.ref }}
+          FORGEJO_READONLY_TOKEN: ${{ secrets.FORGEJO_READONLY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$FORGEJO_READONLY_TOKEN" ] || { echo '::error::FORGEJO_READONLY_TOKEN secret is not set' >&2; exit 1; }
+          git clone --depth 1 --branch "$REF" \
+            "https://x-access-token:${FORGEJO_READONLY_TOKEN}@${FORGEJO_HOST}/${FORGEJO_PATH}" upstream
+          chart=""
+          for d in upstream/chart upstream; do
+            [ -f "$d/Chart.yaml" ] && { chart="$d"; break; }
+          done
+          [ -n "$chart" ] || { echo '::error::no Chart.yaml in the upstream repo (checked chart/ and the root)' >&2; exit 1; }
+          echo "UPSTREAM_CHART=$chart" >> "$GITHUB_ENV"
+
+      # Every assertion here is a contract chart/templates/ relies on. They are
+      # greps and value lookups, not a render, because the parent's render tests
+      # run against the *mirrored* chart and cannot say which side broke.
+      - name: Verify the chart against the parent contract
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          c="$UPSTREAM_CHART"
+          err() { echo "::error::upstream chart breaks the parent contract: $1" >&2; exit 1; }
+
+          name="$(awk '/^name: /{print $2; exit}' "$c/Chart.yaml")"
+          [ "$name" = "mem0" ] || err "Chart.yaml name is '$name', expected mem0 (the dependency name and the values namespace)"
+          got="$(awk '/^version: /{print $2; exit}' "$c/Chart.yaml")"
+          [ "$got" = "$VERSION" ] || err "Chart.yaml version is '$got', requested '$VERSION'"
+
+          # memory.mem0.fullname replicates the standard fullname logic; if the
+          # subchart names its Service differently, $MEM0_URL points at nothing.
+          # Asserted where the name is computed -- a bare grep -R matches a
+          # comment or NOTES.txt and says nothing about the naming logic.
+          grep -Eq 'fullnameOverride' "$c/templates/_helpers.tpl" ||
+            err "the naming helper (templates/_helpers.tpl) does not honor fullnameOverride (memory.mem0.fullname assumes it does)"
+          grep -Rq 'mem0.fullname' "$c/templates/" ||
+            err "templates never use a mem0.fullname helper (the parent's memory.mem0.fullname has nothing to match against)"
+
+          # The generated admin-token Secret is consumed by the server as
+          # ADMIN_API_KEY through a secretKeyRef. A plaintext env value would
+          # put the token into the pod spec, which this chart refuses to do.
+          grep -Rq 'ADMIN_API_KEY' "$c/templates/" || err "templates never read ADMIN_API_KEY (a bundled install would run unauthenticated)"
+          grep -Rq 'secretKeyRef' "$c/templates/" || err "ADMIN_API_KEY is not consumed from a secretKeyRef"
+
+          # The parent's mem0.url and mem0.apiKeySecret pass into the subchart's
+          # values root. A top-level url of a different meaning would be set by
+          # every external install that names its mem0 -- silently.
+          python3 - "$c/values.yaml" << 'PY'
+          import sys, yaml
+          v = yaml.safe_load(open(sys.argv[1])) or {}
+          if "url" in v:
+              sys.exit("::error::upstream values.yaml has a top-level 'url' key; the parent's mem0.url would leak into it")
+          ks = v.get("apiKeySecret")
+          if ks is not None and (not isinstance(ks, dict) or not {"name", "key"} >= set(ks)):
+              sys.exit(f"::error::upstream apiKeySecret has shape {ks!r}; the parent passes {{name, key}}")
+          for key_path in [("service", "port"), ("embedderModel",), ("embeddingDims",), ("llmModel",),
+                           ("qdrant", "persistence", "enabled"), ("qdrant", "persistence", "size"),
+                           ("qdrant", "persistence", "storageClass")]:
+              node = v
+              for part in key_path:
+                  if not isinstance(node, dict) or part not in node:
+                      sys.exit(f"::error::upstream values.yaml lacks {'.'.join(key_path)} (the parent sets it as a default)")
+                  node = node[part]
+          PY
+
+          # The parent refuses a bundled render with any tag-form image; the
+          # subchart must be able to render digests at all.
+          grep -Rq '\.digest' "$c/templates/" || err "templates do not support image digests (the parent pins every bundled image by digest)"
+
+          echo "upstream chart $VERSION satisfies the parent contract"
+
+      # The greps above say the words exist; only a render says the two sides
+      # agree. The whole lookup-generate-once design rests on the subchart
+      # reading ADMIN_API_KEY from the *same* Secret the parent generates
+      # (memory.mem0.secretName = <mem0 fullname>-api-key). If upstream minted
+      # its own token, both sides get different tokens and every plugin call
+      # 401s; if it creates a Secret at that conventional name itself, the
+      # install hits a duplicate-resource conflict. Neither is visible from a
+      # grep, so this renders the subchart standalone and checks both.
+      - name: Render the subchart and assert the shared-Secret contract
+        run: |
+          set -euo pipefail
+          c="$UPSTREAM_CHART"
+          err() { echo "::error::upstream chart breaks the shared-Secret contract: $1" >&2; exit 1; }
+          # helm refuses to load a chart with unresolved dependencies, even for
+          # a render; resolve them first if the subchart itself declares any.
+          if grep -Eq '^dependencies:' "$c/Chart.yaml"; then
+            helm dependency update "$c" || err "the subchart's own dependencies cannot be resolved (helm dependency update failed)"
+          fi
+          out="$(helm template probe "$c" --set apiKeySecret.name=contract-probe-secret 2>&1)" ||
+            err "helm template of the standalone subchart failed: $out"
+          probe_file="$(mktemp)"
+          printf '%s\n' "$out" > "$probe_file"
+
+          # The server must read ADMIN_API_KEY from the Secret we name. Check the
+          # env block, not any secretKeyRef: an unrelated secretKeyRef would
+          # satisfy a bare grep while the token stayed unread.
+          python3 - "$probe_file" << 'PY' || err "the rendered subchart does not read ADMIN_API_KEY from apiKeySecret.name via secretKeyRef"
+          import sys, yaml
+          want = "contract-probe-secret"
+          found = False
+          for doc in yaml.safe_load_all(open(sys.argv[1])):
+              if not isinstance(doc, dict) or doc.get("kind") != "Deployment":
+                  continue
+              for ctn in doc.get("spec", {}).get("template", {}).get("spec", {}).get("containers", []):
+                  for env in ctn.get("env", []) or []:
+                      if env.get("name") == "ADMIN_API_KEY":
+                          ref = (env.get("valueFrom") or {}).get("secretKeyRef") or {}
+                          if ref.get("name") != want:
+                              sys.exit(f"ADMIN_API_KEY reads secretKeyRef {ref.get('name')!r}, not the apiKeySecret.name {want!r}")
+                          found = True
+          if not found:
+              sys.exit("no Deployment container reads ADMIN_API_KEY from a secretKeyRef")
+          PY
+
+          # The parent generates the conventional Secret itself; a subchart that
+          # creates one of its own at that name collides at install time. The
+          # parent's render test asserts exactly one Secret on its side; this is
+          # the matching assertion on the subchart's.
+          plain_file="$(mktemp)"
+          if ! helm template probe "$c" > "$plain_file" 2>&1; then
+            err "helm template of the subchart without apiKeySecret.name failed: $(cat "$plain_file")"
+          fi
+          if python3 - "$plain_file" << 'PY'
+          import sys, yaml
+          sys.exit(any(d.get("kind") == "Secret" for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict)))
+          PY
+          then
+            err "the subchart creates a Secret of its own; the parent generates <mem0 fullname>-api-key and a second one collides (upstream minting its own token means the two sides hold different tokens)"
+          fi
+          rm -f "$probe_file" "$plain_file"
+
+          echo "the subchart reads the parent-generated admin-token Secret as the contract requires"
+
+      # The parent's chart/values.yaml carries a digest for every container the
+      # bundled install starts. These are the values to set there; copy them in
+      # when this mirror lands.
+      - name: Print the default image digests
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          {
+            echo "## Digests to set in chart/values.yaml (mem0 block)"
+            echo
+            python3 - "$UPSTREAM_CHART/values.yaml" << 'PY'
+          import sys, yaml
+          v = yaml.safe_load(open(sys.argv[1])) or {}
+          def walk(node, path=""):
+              if isinstance(node, dict):
+                  if "repository" in node and "tag" in node:
+                      print(f"- `{path}`: `{node['repository']}:{node['tag']}`")
+                  for k, val in node.items():
+                      walk(val, f"{path}{k}." if path else f"{k}.")
+          walk(v)
+          PY
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Best effort: the runner has no credentials for every registry these
+          # default to, and a missing digest here must not block the mirror.
+          echo "Resolve each with: docker buildx imagetools inspect <image> (Docker-Content-Digest)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Package and push the mirror
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          helm package "$UPSTREAM_CHART" --destination dist
+          tgz="dist/mem0-${VERSION}.tgz"
+          [ -f "$tgz" ] || { echo "::error::helm package produced no $tgz" >&2; ls -la dist; exit 1; }
+          helm push "$tgz" "$CHART_OCI"
+          echo "mirrored $UPSTREAM_CHART -> $CHART_OCI/mem0:$VERSION"

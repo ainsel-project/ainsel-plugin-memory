@@ -1,0 +1,26 @@
+# The workflow pins are SHAs, and pins rot without a bot that moves them:
+# Dependabot bumps the SHA and its tag comment together. minor/patch are
+# grouped so the weekly flow is one digest PR; majors stay separate.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: weekly

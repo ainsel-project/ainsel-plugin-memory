@@ -1,0 +1,13 @@
+# The lint gate CI runs (ci.yml). Kept to the linters this repo actually
+# tripped over when the gate was introduced -- widen deliberately, one green
+# baseline at a time, and never with an exclusions block. The escape hatch is a
+# per-finding //nolint with a justification comment, not a config exception.
+version: "2"
+
+linters:
+  enable:
+    - errcheck
+    - staticcheck
+    - govet
+    - ineffassign
+    - unused

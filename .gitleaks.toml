@@ -1,0 +1,20 @@
+# gitleaks config for this repo.
+#
+# The default ruleset is inherited explicitly, not by inheritance-by-default:
+# a config that only carries an [allowlist] would otherwise report "0 leaks"
+# green even if the defaults ever stopped being merged in. useDefault = true
+# makes "the scan is armed" a property of this file, not of gitleaks behaviour.
+#
+# The one finding a full-history scan (`gitleaks git .`, all refs) produced is
+# a knowingly-fake credential in a test fixture: the literal bearer token
+# "caller-token" in internal/hubapi/hub_test.go, served and asserted against a
+# stub HTTP server. It is allowlisted as a match, scoped to that file, so any
+# *other* high-entropy bearer-shaped string in it still fires.
+[allowlist]
+description = "fake bearer token in the hub client's stub-server test"
+paths = ['''internal/hubapi/hub_test\.go''']
+regexes = ['''caller-token''']
+regexTarget = "match"
+
+[extend]
+useDefault = true

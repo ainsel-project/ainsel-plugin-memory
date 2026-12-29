@@ -1,0 +1,150 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "memory.fullname" . }}
+  labels:
+    {{- include "memory.labels" . | nindent 4 }}
+spec:
+  # One replica, and it must stay one: the pod is the single writer of the
+  # ReadWriteOnce data volume (the SQLite stores and the dream queue), which is
+  # also why the strategy below is Recreate.
+  replicas: 1
+  # Recreate, not a rolling update: the data volume is ReadWriteOnce and holds the
+  # SQLite stores and the dream queue, so there must never be two pods writing it.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "memory.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "memory.podLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        # The image's USER is the name "nonroot"; the kubelet can only verify
+        # runAsNonRoot against a numeric uid, so the uid is pinned here.
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The data volume is provisioned owned by root, and the container runs as
+        # the distroless nonroot uid (65532, see the Dockerfile). Without an
+        # fsGroup the first write to $DATA_DIR is a permission error, so the group
+        # is set here and the kubelet makes the mount group-writable for it.
+        fsGroup: 65532
+      containers:
+        - name: plugin
+          # Pinned by digest, the same digest the Plugin resource carries, so
+          # what runs is what the hub registered and what release signing bound.
+          image: "{{ .Values.image.repository }}@{{ required "image.digest is required" .Values.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          env:
+            # The binary listens on $PORT. It is rendered from the same value the
+            # container port, the Service and the NetworkPolicy use, so the port
+            # the hub reaches and the port the binary binds cannot drift apart.
+            - name: PORT
+              value: "{{ .Values.service.port }}"
+            # Where the plugin reaches the hub, to call back with the credential
+            # the hub forwarded on a proxied request. It defaults to the hub
+            # Service in AInsel's namespace, which is where plugins are
+            # installed; an empty value means the plugin runs standalone with hub
+            # calls disabled.
+            - name: HUB_URL
+              value: {{ .Values.hub.url | quote }}
+            # The mem0 server this plugin reads and writes. External (the
+            # default): required, unlike HUB_URL -- there is no in-cluster mem0
+            # to fall back to when none is bundled, and a memory plugin with no
+            # memory server would answer every call with "mem0 unreachable"
+            # while rendering as a healthy install. Bundled (mem0.enabled):
+            # computed from the subchart's own Service, so the address cannot
+            # drift from the name the Service actually gets.
+            - name: MEM0_URL
+              {{- if .Values.mem0.enabled }}
+              value: {{ include "memory.mem0.url" . | quote }}
+              {{- else }}
+              value: {{ required "mem0.url is required" .Values.mem0.url | quote }}
+              {{- end }}
+            # The mem0 admin token, read from a Secret rather than a value: a token
+            # in values.yaml is a token in a Git repo. A mem0 server started with an
+            # empty ADMIN_API_KEY accepts no token, so an unauthenticated install
+            # of an external mem0 leaves mem0.apiKeySecret.name empty and no
+            # reference is rendered. With the bundled server the reference is
+            # always there: mem0-secret.yaml creates the Secret with a generated
+            # token when no name is given, and the subchart reads its
+            # ADMIN_API_KEY from the same conventional name (see
+            # memory.mem0.secretName).
+            {{- if or .Values.mem0.enabled .Values.mem0.apiKeySecret.name }}
+            - name: MEM0_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "memory.mem0.secretName" . | quote }}
+                  key: {{ $.Values.mem0.apiKeySecret.key | quote }}
+            {{- end }}
+            # The key the plugin seals the dreaming provider's API key with: the
+            # chart-made Secret, or the one the operator named. Optional: a
+            # missing Secret must not take memory down (the pod would sit in
+            # CreateContainerConfigError); the plugin sees an empty value and
+            # only refuses to turn dreaming on.
+            - name: DREAMING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-dreaming-key" (include "memory.fullname" .)) .Values.dreaming.keySecret | quote }}
+                  key: key
+                  optional: true
+            # Where the plugin keeps its store -- the log of memory calls. It is a
+            # fixed path, and it is the mountPath of the data volume below: the two
+            # are the same directory, pinned together by chart/tests/render_test.sh.
+            - name: DATA_DIR
+              value: /data
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            # The one writable directory: the plugin's root filesystem is read
+            # only, so everything the plugin keeps goes here.
+            - name: data
+              mountPath: /data
+            # pluginApi 1.2: the signed caller-context keys. The verifier reads
+            # current and previous from here on every request, so a rotated
+            # Secret needs no restart. Optional so a fresh install starts before
+            # the hub has written the Secret; until then every caller route is a
+            # 401, never an unsigned fallback.
+            - name: plugin-key
+              mountPath: /etc/ainsel/plugin-key
+              readOnly: true
+          securityContext:
+            readOnlyRootFilesystem: true
+            # The pod runs as a fixed non-root uid with no capabilities; these
+            # close the two remaining ways a container process gets privileges
+            # back: setuid/escalation and a kernel profile the runtime allows.
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: plugin-key
+          secret:
+            secretName: ainsel-plugin-{{ include "memory.pluginId" . }}-key
+            optional: true
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "memory.pvcName" . }}
+          {{- else }}
+          # Persistence switched off leaves the store to the pod's lifetime: the
+          # mount is still there, so $DATA_DIR always exists.
+          emptyDir: {}
+          {{- end }}

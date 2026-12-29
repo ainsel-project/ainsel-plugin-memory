@@ -1,0 +1,31 @@
+{{- if not .Values.dreaming.keySecret }}
+{{- $name := printf "%s-dreaming-key" (include "memory.fullname" .) }}
+{{- /*
+Generate-once, like the mem0 admin token: the plugin seals the dreaming
+provider's API key with this key, so a key that changed on upgrade would leave
+every sealed row unreadable. An existing Secret's data.key is reused; only a
+missing one gets a fresh key. randBytes already returns the base64 of 32 random
+bytes, which is what the plugin's DREAMING_KEY expects. (helm template is not a
+lookup test: a render always shows a fresh key, and applying a template
+render replaces the stored one -- install and upgrade with helm itself.)
+*/ -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "memory.labels" . | nindent 4 }}
+  annotations:
+    # Kept on uninstall: deleting it would orphan every sealed key in a
+    # surviving data volume.
+    helm.sh/resource-policy: keep
+type: Opaque
+{{- if and $existing $existing.data (index $existing.data "key") }}
+data:
+  key: {{ index $existing.data "key" | quote }}
+{{- else }}
+stringData:
+  key: {{ randBytes 32 | quote }}
+{{- end }}
+{{- end }}

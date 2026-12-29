@@ -1,0 +1,177 @@
+# Default values for the memory plugin chart.
+
+image:
+  repository: ghcr.io/ainsel-project/ainsel-plugin-memory
+  # digest is required: AInsel's Plugin resource pins the image by digest, so a
+  # signed release binds to exactly what runs. The chart refuses to render
+  # without it (see chart/tests/render_test.sh).
+  digest: ""
+
+service:
+  # The only port this chart owns: the container port, the $PORT the binary
+  # reads, the Service port and the NetworkPolicy's allowed port all render from
+  # here (pinned by chart/tests/render_test.sh). The hub's port is a different
+  # one and lives in hub.url.
+  port: 8080
+
+hub:
+  # Where the plugin reaches the hub, rendered as the container's $HUB_URL. The
+  # hub's Service name and port in AInsel's own namespace, which is where plugins
+  # are installed. Empty leaves hub calls disabled, so the plugin still runs
+  # standalone.
+  url: http://hub:8080
+
+mem0:
+  # enabled: true bundles the mem0 server: the chart pulls in the mem0 subchart
+  # (see Chart.yaml) and points $MEM0_URL at its in-cluster Service. false --
+  # the default, and today's installs -- renders exactly what this chart always
+  # has: the plugin alone, talking to the mem0 at mem0.url.
+  enabled: false
+  # The mem0 REST server this plugin reads and writes, rendered as the
+  # container's $MEM0_URL. Required when mem0.enabled is false, unlike hub.url:
+  # a memory plugin with no memory server is not an install, and the chart
+  # refuses to render without it rather than starting a pod that answers every
+  # call with "mem0 unreachable". It is the address of the mem0 deployment the
+  # operator runs. When mem0.enabled is true the address is computed from the
+  # subchart's Service instead, and setting both is refused: pointing at an
+  # external server while believing the bundled one is running is the same
+  # class of failure the empty digest is refused for.
+  url: ""
+  apiKeySecret:
+    # name and key name the Secret holding the mem0 admin token, rendered as a
+    # secretKeyRef on $MEM0_API_KEY. A value would put a token in a values file,
+    # which is to say in a Git repo. A mem0 server started with an empty
+    # ADMIN_API_KEY accepts no token at all, so an unauthenticated dev install
+    # of an external mem0 leaves name empty and no reference is rendered (see
+    # chart/tests/render_test.sh).
+    # With mem0.enabled true and name empty, the chart creates the Secret
+    # itself -- <mem0 fullname>-api-key, key "api-key" -- with a generated
+    # token, and the bundled server reads ADMIN_API_KEY from it, so a default
+    # bundled install is authenticated. Set name to bring your own.
+    name: ""
+    # key is the entry inside that Secret; "api-key" is what a mem0 install
+    # creates by convention.
+    key: api-key
+
+  # --- bundled server (mem0.enabled: true) ---------------------------------
+  # The dependency named mem0 receives this whole block as its own values
+  # root, so every key below is a value of the mem0 chart, not of this one.
+  # The mirror workflow (.github/workflows/mirror-mem0.yml) asserts that the
+  # pinned subchart understands them; if upstream renames one, the mirror
+  # fails and the pin bumps together with the rename here.
+
+  # Standard subchart naming. memory.mem0.fullname in _helpers.tpl computes
+  # the same name the subchart gives its Service, which is what $MEM0_URL
+  # renders from, so the two cannot drift.
+  nameOverride: ""
+  fullnameOverride: ""
+  service:
+    # The port the bundled mem0 serves. This chart's own service.port is a
+    # different port and stays the plugin's; the render tests pin that moving
+    # one does not move the other.
+    port: 8888
+
+  # Every container the bundled install starts is pinned by digest here, the
+  # same rule the plugin image follows: the upstream chart's appVersion
+  # "latest" / image.tag latest is not acceptable as a plugin default, and
+  # the chart refuses to render a bundled install with any of them empty
+  # (see chart/templates/mem0-validation.yaml). Fill them from the digests
+  # the mirror workflow prints when it publishes a subchart version.
+  image:
+    digest: ""
+  mcp:
+    image:
+      digest: ""
+  qdrant:
+    image:
+      digest: ""
+    persistence:
+      # On by default: a memory server that forgets on restart defeats the
+      # purpose. Note what it does and does not mean -- this is Qdrant's own
+      # claim, separate from the plugin's PVC (which holds only the activity
+      # log). helm uninstall deletes this claim too, so a bundled install's
+      # memories do not survive an uninstall unless the StorageClass retains.
+      enabled: true
+      size: 10Gi
+      # Empty uses the cluster's default StorageClass, like the plugin's PVC.
+      storageClass: ""
+  ollama:
+    image:
+      digest: ""
+
+  # The extraction model runs inside the plugin's 60s MCP request timeout:
+  # every agent add_memory call waits on it. Use a fast flash model --
+  # heavyweight reasoners blow the budget on realistic content and every
+  # agent write times out (-32001). Unlike embedderModel below, this default
+  # is deliberately inherited: empty leaves the subchart's own default in
+  # force, because the model name that fits the timeout is a property of the
+  # mem0 deployment, not of this plugin. The mirror workflow prints the
+  # subchart's default images; the commit that fills the digests should pin a
+  # fast flash model here explicitly once the mirrored default is known.
+  llmModel: ""
+  # mem0's own OpenAI embedder default is broken; these are the working
+  # values. Changing either invalidates the existing Qdrant collection
+  # (ainsel_memories): memories written with one embedder cannot be read
+  # back with another, and a fresh collection is needed.
+  embedderModel: BAAI/bge-small-en-v1.5
+  embeddingDims: 384
+
+persistence:
+  # The plugin's own store: the log of memory calls the plugin writes, which is
+  # worth keeping across a restart because it is what the console shows next to a
+  # run. The pod runs with a read-only root filesystem, so this volume is the one
+  # place it may write; it is mounted at /data and the container's $DATA_DIR
+  # points there.
+  enabled: true
+  size: 1Gi
+  # storageClass names the StorageClass the PVC asks for. Empty uses the
+  # cluster's default, which is what a dev install has.
+  storageClass: ""
+
+plugin:
+  # create renders the ainsel.dev/v1alpha1 Plugin resource that registers this
+  # plugin with the hub. Turn it off when the CR is managed elsewhere (e.g. by
+  # GitOps or a separate app-of-apps).
+  create: true
+  disabled: false
+  # Permissions from the closed vocabulary the plugin is granted without an
+  # admin approving each one. Empty means the list is left off the resource.
+  approvedPermissions: []
+  # Group ids whose background identity the plugin may act for, when there is no
+  # user behind the call. Empty means the list is left off the resource; an admin
+  # grants it later too, e.g. with AInsel's set_plugin_group_access tool.
+  # The Setup wizard and its re-apply loop act for the groups listed here: a
+  # wired agent whose group is not granted is left alone — the loop will not
+  # re-attach rows the grant has just been withdrawn for. Empty on install: wire
+  # nothing until an admin has said which groups the plugin may keep alive.
+  groupAccess: []
+
+dreaming:
+  # The plugin seals the dreaming provider's API key before storing it, with a
+  # 32-byte key (base64) from a Secret. Empty: the chart makes one,
+  # <fullname>-dreaming-key, generates it once and keeps it on uninstall. Name
+  # an existing Secret to bring your own; it needs the key `key`, and the chart
+  # then renders no Secret. Losing the key makes stored provider keys unreadable
+  # (they are entered again in Setup).
+  keySecret: ""
+
+networkPolicy:
+  enabled: true
+  # Who may reach the plugin's service port. Nothing else talks to a plugin
+  # directly: the browser and agents go through the hub proxy, and a pod that
+  # reached the plugin on its own would bypass the hub's authentication, the
+  # permission checks and the group filtering. These are the two label sets
+  # AInsel admits to plugin pods; each entry is one podSelector peer.
+  #
+  # This is ingress only, and it stays that way: AInsel restricts no egress, so
+  # nothing is added here for reaching mem0.
+  allowFrom:
+    - app.kubernetes.io/component: hub
+    - app.kubernetes.io/component: event-gateway-operator
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi

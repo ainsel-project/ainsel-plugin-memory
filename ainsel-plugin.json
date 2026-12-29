@@ -1,0 +1,56 @@
+{
+  "id": "memory",
+  "displayName": "Memory",
+  "version": "0.1.0",
+  "description": "Agent memory via mem0, and a look into it from AInsel.",
+  "pluginApi": "1.2",
+  "ui": {
+    "entry": "/ui/index.js",
+    "pages": [
+      { "path": "/", "label": "Memories", "section": "Observability", "icon": "brain", "component": "MemoriesPage" },
+      { "path": "/setup", "label": "Setup", "section": "Observability", "icon": "settings", "component": "SetupPage", "visibility": "admin" },
+      { "path": "/dreaming", "label": "Dreaming", "section": "Observability", "icon": "moon", "component": "DreamingPage", "visibility": "admin" }
+    ],
+    "slots": {
+      "invocation.panel": "MemoryInvocationPanel",
+      "persona.panel": "MemoryPersonaPanel",
+      "agent.panel": "MemoryAgentPanel"
+    }
+  },
+  "api": { "basePath": "/api" },
+  "mcp": {
+    "path": "/mcp",
+    "audience": {
+      "add_memory": "agent",
+      "search_memories": "agent",
+      "list_memories": "agent",
+      "search_agent_memories": "operator",
+      "list_agent_memories": "operator",
+      "get_memory_activity": "operator",
+      "get_settings": "operator",
+      "update_settings": "operator",
+      "get_dreaming_status": "operator",
+      "get_dreaming_metrics": "operator",
+      "run_dreaming": "operator",
+      "get_eligibility": "operator",
+      "get_dream_context": "agent",
+      "list_dream_memories": "agent",
+      "update_memory": "agent",
+      "merge_memories": "agent",
+      "delete_memories": "agent"
+    }
+  },
+  "skills": [
+    {
+      "name": "usage",
+      "description": "How an agent uses its own memory with the plugin's tools: search before you ask or decide, store the decisions, conventions and facts that outlive the run, never a secret. Every memory belongs to the agent that wrote it, automatically.",
+      "path": "/skills/usage/SKILL.md"
+    },
+    {
+      "name": "dreaming",
+      "description": "How a dreamer agent consolidates its target agent's memories: merge duplicates, resolve contradictions, sharpen vague entries, and only then forget what is plainly wrong. Every change carries a reason; when in doubt, keep.",
+      "path": "/skills/dreaming/SKILL.md"
+    }
+  ],
+  "permissions": ["agents:read", "agents:write", "agent-images:read", "agent-images:write", "personas:read", "skills:read", "invocations:read", "observability:read", "triggers:read", "triggers:write"]
+}

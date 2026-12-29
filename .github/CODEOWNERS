@@ -1,0 +1,16 @@
+# CODEOWNERS — every review request for this repo goes to the owners below.
+#
+# TODO (issue #38, owner's call): list the GitHub login(s) or team that own
+# this repo, e.g.
+#   *   @<owner-login>
+# or an org team:
+#   *   @ainsel-project/<team-slug>
+#
+# Deliberately left unfilled: a public CODEOWNERS publishes whatever logins
+# it lists, so the name(s) here are the repo owner's identity decision, not
+# something a bot picks. NOTE: this file exists but carries no active rule,
+# so review auto-assignment currently does nothing — and if branch protection
+# ever enables "Require review from Code Owners", NO pull request can satisfy
+# that check (the release PR included) until the line above is set. Either
+# fill it in the same change that enables that setting, or keep the setting
+# off until it is filled.

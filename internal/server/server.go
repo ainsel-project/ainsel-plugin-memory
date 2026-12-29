@@ -1,0 +1,176 @@
+// Package server wires the plugin's HTTP surface: the manifest it describes
+// itself with, the health check the deployment probes, the embedded UI bundle
+// the console loads, the skill documents agents read, the backend API, and the
+// MCP endpoint. Everything is served from one mux on one port, which is what a
+// plugin container is.
+package server
+
+import (
+	"io/fs"
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+)
+
+// Config is what the server needs to serve. ManifestJSON, UI and Skills are the
+// embedded assets from the root package; MCP is the streamable-HTTP handler and API
+// the plugin's own routes, each nil until the plugin has one, in which case the path
+// is simply not there.
+type Config struct {
+	// ManifestJSON is the manifest body served at GET /ainsel-plugin.json,
+	// byte for byte.
+	ManifestJSON []byte
+
+	// UI is the built UI bundle, served under GET /ui/. Nil serves no UI.
+	UI fs.FS
+
+	// Skills is the plugin's skill documents, served under GET /skills/ at the
+	// paths the manifest's skills[] names. Nil serves none, which is how a
+	// plugin with no skill is built.
+	Skills fs.FS
+
+	// MCP is the MCP endpoint, mounted at /mcp for any method. Nil leaves the
+	// path a 404.
+	MCP http.Handler
+
+	// API is the plugin's own backend API — the console's read-only views — mounted under
+	// apiBasePath. It reads the caller off the request and answers as that caller, so it
+	// needs nothing from here. Nil mounts no API, leaving the prefix the manifest declares
+	// answering nothing.
+	API http.Handler
+
+	// Setup is the setup wizard's API, mounted at apiBasePath + "/setup/". Unlike API it
+	// takes writes, so it is mounted for every method — its own routes are method-patterned
+	// and its own gate decides who may make them. Nil mounts nothing, which is how a plugin
+	// run on its own answers the prefix with a 404 rather than a half-wired wizard.
+	Setup http.Handler
+
+	// Version is the plugin's version, reported by the API. It comes from the
+	// manifest, so the two cannot disagree.
+	// ContextVerifier, when set, guards every route that acts for a caller — the API,
+	// the setup routes and /mcp — with the signed caller context of pluginApi 1.2: a
+	// request without a valid X-Ainsel-Context-Token is a 401 before any handler runs.
+	// The manifest, health, UI and skill routes stay open; they name nobody and the hub
+	// reads them before it has a key to sign with. Nil leaves the routes on the legacy
+	// headers, which is how the route tests and a plugin run on its own are mounted;
+	// cmd/plugin sets it whenever the manifest declares 1.2.
+	ContextVerifier ContextGuard
+
+	Version string
+}
+
+// New builds the handler for every route the plugin serves. Unknown paths are
+// 404 — a plugin owns its namespace and has nothing to fall back on.
+// ContextGuard is what the server needs of a verifier: wrap a handler so only a
+// request with a valid signed caller context reaches it. *hub.ContextVerifier is one.
+type ContextGuard interface {
+	Wrap(next http.Handler) http.Handler
+}
+
+func New(cfg Config) http.Handler {
+	mux := http.NewServeMux()
+	protect := func(handler http.Handler) http.Handler {
+		if cfg.ContextVerifier == nil {
+			return handler
+		}
+		return cfg.ContextVerifier.Wrap(handler)
+	}
+
+	mux.HandleFunc("GET /ainsel-plugin.json", func(w http.ResponseWriter, r *http.Request) {
+		// The hub compares and stores this body, so it is written as-is
+		// rather than re-encoded from a parsed manifest.
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(cfg.ManifestJSON)
+	})
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	if cfg.UI != nil {
+		mux.Handle("GET /ui/", serveTree("/ui", cfg.UI, nil))
+	}
+
+	if cfg.Skills != nil {
+		mux.Handle("GET /skills/", serveTree("/skills", cfg.Skills, skillContentTypes))
+	}
+
+	// The plugin's own routes are written under api.basePath already, so the mount is the
+	// prefix and the handler keeps seeing whole paths. Every route the API serves is a read,
+	// which is why this is a GET mount: a write to the plugin's API is refused here rather
+	// than handed to a handler that would have to refuse it. CheckManifestRoutes holds this
+	// prefix and the manifest's api.basePath together from here.
+	if cfg.API != nil {
+		mux.Handle("GET "+apiBasePath+"/", protect(cfg.API))
+	}
+
+	// The setup routes live under the same prefix but are not all reads, so they get
+	// their own mount — per method, because ServeMux refuses a methodless pattern that
+	// overlaps a GET one. ServeMux hands a request to the most specific match, so
+	// "/api/setup/…" reaches this handler and every other "/api/…" still reaches the
+	// read-only API above; a method other than those four under the prefix matches
+	// nothing and is a 404, which is right: the wizard's routes are GET, POST, PUT (the
+	// settings) and DELETE (the dreaming off-switch), and no other method.
+	if cfg.Setup != nil {
+		for _, method := range []string{"GET", "POST", "PUT", "DELETE"} {
+			mux.Handle(method+" "+apiBasePath+"/setup/", protect(cfg.Setup))
+		}
+	}
+
+	if cfg.MCP != nil {
+		// No method pattern: the streamable-HTTP transport uses GET, POST and
+		// DELETE on the same path.
+		mux.Handle("/mcp", protect(cfg.MCP))
+	}
+
+	// ServeMux answers a request whose path is not clean with a redirect to the
+	// cleaned path, which turns "/ui/../ainsel-plugin.json" into a redirect that
+	// does serve the manifest. Such requests are rejected here instead, before
+	// any route gets to rewrite them.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if slices.Contains(strings.Split(r.URL.Path, "/"), "..") {
+			http.NotFound(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// skillContentTypes pins the Content-Type of the files whose meaning depends on
+// it: the hub stores what it fetches from a manifest's skills[].path as a
+// markdown document, and a body served as sniffed text/plain reads as the wrong
+// file. Anything not listed is left to net/http's own detection.
+var skillContentTypes = map[string]string{
+	".md": "text/markdown; charset=utf-8",
+}
+
+// serveTree serves tree under prefix (written without its trailing slash) and
+// never lists a directory. Neither the UI bundle nor the skill documents have an
+// index document, so the stock file server would answer a directory with a
+// listing advertising what the plugin embeds; a directory is treated like any
+// other missing file and is a 404.
+func serveTree(prefix string, tree fs.FS, contentTypes map[string]string) http.Handler {
+	files := http.StripPrefix(prefix, http.FileServerFS(tree))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The dot-dot guard in New has already run, so this path has no ".."
+		// segment to outsmart the lookup below. Cleaning it puts the name in
+		// the form fs.FS wants: "/skills/guide/" and "/skills/guide" both become
+		// "guide", which is the directory that must not be listed.
+		name := path.Clean("/" + strings.TrimPrefix(r.URL.Path, prefix))
+		if name == "/" {
+			http.NotFound(w, r)
+			return
+		}
+		if info, err := fs.Stat(tree, strings.TrimPrefix(name, "/")); err == nil && info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		if ct := contentTypes[strings.ToLower(path.Ext(name))]; ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		files.ServeHTTP(w, r)
+	})
+}

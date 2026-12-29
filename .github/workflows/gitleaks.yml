@@ -1,0 +1,68 @@
+name: Gitleaks
+
+# Leak prevention for what lands after the pre-public history scrub: every
+# pull request and every push to main is scanned with the default rules plus
+# the allowlist in .gitleaks.toml. This repo publishes signed releases, so a
+# secret reaching main is a secret shipped.
+#
+# The gitleaks binary is pinned and run directly rather than via
+# gitleaks/gitleaks-action, which additionally requires a GITLEAKS_LICENSE
+# secret on an org-owned repo; the scan itself is the same default ruleset.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: Scan for leaked secrets
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: v8.30.1
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          # Full history: the scan covers every reachable commit, not just the
+          # PR diff, so a secret that entered on a base-branch commit is seen.
+          # A full scan of this repo costs about a second.
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        run: |
+          set -euo pipefail
+          ver="${GITLEAKS_VERSION#v}"
+          curl -fsSL -o /tmp/gitleaks.tgz \
+            "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/gitleaks_${ver}_linux_x64.tar.gz"
+          # No sudo: on GitHub-hosted ubuntu-latest the runner user may write
+          # /usr/local/bin. On a self-hosted runner without that privilege this
+          # extraction fails — add `sudo` there (a failure here is loud, unlike
+          # a vacuous scan, because the scan step below needs the binary).
+          tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: Scan the full history
+        run: |
+          set -euo pipefail
+          gitleaks git . --config .gitleaks.toml --redact \
+            --report-format json --report-path /tmp/gitleaks.json || true
+          # || true above swallows execution errors too, so say outright when
+          # the scan itself died: a missing report is an infra failure, not a
+          # clean scan, and must not read as "No such file or directory".
+          if [ ! -s /tmp/gitleaks.json ]; then
+            echo "::error::gitleaks produced no report; the scan itself failed" >&2
+            exit 1
+          fi
+          n="$(jq 'length' /tmp/gitleaks.json)"
+          {
+            echo "## Gitleaks: $n leak(s)"
+            jq -r '.[] | "- `\(.RuleID)` in `\(.File)` (line \(.StartLine), fingerprint `\(.Fingerprint)`)"' /tmp/gitleaks.json
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$n" = "0" ] || {
+            echo "::error::gitleaks found $n leak(s); see the job summary (secrets are redacted here)" >&2
+            exit 1
+          }

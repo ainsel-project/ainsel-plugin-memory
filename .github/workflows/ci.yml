@@ -1,0 +1,124 @@
+name: CI
+
+# Every gate the template ships with, in one job, in the order it pays off:
+# the cheap Go checks first, then the UI, then the chart, then the image build
+# that ties them together. The image is only built, never pushed — publishing
+# is release.yml's job.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly: a CVE published against unchanged code still has to surface.
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Test and build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # --- Go ---------------------------------------------------------------
+      # go test reads the embedded ui/dist, which is committed as a placeholder
+      # (.gitkeep), so the Go checks do not wait on the UI build.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Lint
+        # .golangci.yml is the gate's config. The tool version is pinned, and
+        # pinned to a build at or newer than go.mod's Go version -- a
+        # golangci-lint built with an older Go refuses a newer go.mod, so
+        # bump this together with go.mod.
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.15.0
+
+      - name: Test the plugin binary
+        run: go test ./...
+
+      - name: Check for vulnerable Go dependencies
+        # govulncheck reports only vulnerabilities this code can actually
+        # reach, so a clean tree here means the reachable set is clean -- and
+        # a dirty one is a release-please-shaped fix Dependabot can open. The
+        # tool version is pinned (a floating @latest could turn green red
+        # overnight on a loader change); it needs the toolchain go.mod names,
+        # because the scan reports the stdlib CVEs an older toolchain still
+        # carries.
+        run: |
+          set -euo pipefail
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+      # --- UI ---------------------------------------------------------------
+      # pnpm is installed before setup-node so the pnpm store can be cached.
+      - name: Set up pnpm
+        # No version here: the action reads packageManager from ui/package.json
+        # (it reads the root package.json by default, and this repo has none),
+        # so Dependabot bumping that field bumps CI's pnpm with it instead of
+        # the two silently diverging.
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ui/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Build the UI bundle
+        run: make ui
+
+      - name: Test the UI
+        run: pnpm -C ui test
+
+      # Gates on the sources, run after the build because the build is what
+      # installs the dependencies (make ui).
+      - name: Typecheck the UI
+        run: pnpm -C ui typecheck
+
+      - name: Lint the UI
+        run: pnpm -C ui lint
+
+      - name: Check UI formatting
+        run: pnpm -C ui format:check
+
+      # --- Helm chart -------------------------------------------------------
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Test the chart
+        # Stub mode is an explicit CI opt-in (see render_test.sh): the suite
+        # renders against a local stub while the mem0 mirror is unpublished,
+        # which covers this chart's own templates only. Remove this line once
+        # the mirror is published -- CI should then test against the real
+        # subchart or fail.
+        env:
+          ALLOW_MEM0_STUB: "1"
+        run: bash chart/tests/render_test.sh
+
+      # --- Image ------------------------------------------------------------
+      # The Dockerfile builds the UI itself, so a green build here proves the
+      # whole thing assembles from a clean checkout, manifest and bundle
+      # included. Nothing is pushed from CI.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the plugin image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          tags: ghcr.io/ainsel-project/ainsel-plugin-memory:ci
+          push: false
