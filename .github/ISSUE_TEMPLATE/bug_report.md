@@ -19,7 +19,7 @@ mem0-side look: whatever says it. -->
 
 - Plugin version (digest or release tag):
 - AInsel version:
-- mem0: bundled (`mem0.enabled=true`) or external (version):
+- mem0 server version:
 - Kubernetes / cluster:
 
 ## Reproduction

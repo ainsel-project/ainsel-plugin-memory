@@ -15,7 +15,7 @@ Nothing here should be read as "reviewed".
 
 | Asset | Where it lives | What it is |
 |---|---|---|
-| Agents' stored memories | the mem0 server (external, or Qdrant on its PVC when bundled) | every `add_memory` an agent ever made, per `user_id` — the actual sensitive content |
+| Agents' stored memories | the mem0 server, run as its own release ([mem0.md](mem0.md)) | every `add_memory` an agent ever made, per `user_id` — the actual sensitive content |
 | The mem0 admin token | the plugin's pod env (`$MEM0_API_KEY`, from a Secret) | one credential that reads and writes **every** agent's memories. The plugin is the only component that holds it — that is the concentrated risk of this design |
 | Memory content, second copy | the plugin's activity log (SQLite on its PVC) | a 500-rune slice of every query and stored content, plus the full before-text of every dream change (`dream_changes`) |
 | The dreaming provider API key | the plugin's settings table, sealed with the plugin's 32-byte key (`<fullname>-dreaming-key`) | spend authority on an LLM provider; write-only through the UI |
@@ -23,11 +23,9 @@ Nothing here should be read as "reviewed".
 | Installer trust in signed artifacts | cosign signatures from `release.yml@refs/tags/v.*` | the signing identity is the workflow *ref*: moving signing to another file silently breaks every installer's trust config |
 
 Two facts about memory content follow from the table. It exists in **two
-stores**: deleting from mem0 does not delete from the activity log. And on a
-bundled install the memories live on **Qdrant's claim**, not the plugin's —
-`helm uninstall` deletes it too, unless the StorageClass retains; a reinstall
-starts with an empty register. That is a data-retention fact, not an uninstall
-footnote.
+stores**: deleting from mem0 does not delete from the activity log. And the
+memories live with mem0, not with the plugin: `helm uninstall memory` neither
+deletes nor backs them up.
 
 ## Trust boundaries
 
@@ -78,18 +76,17 @@ written; when one lands, move it into the table above and drop it here.
 
 - **Workflow actions float on major tags** (`actions/checkout@v5`,
   `sigstore/cosign-installer@v3`, …), and two workflows publish with
-  `packages: write`: `release.yml` (the plugin image and chart) and
-  `mirror-mem0.yml` (the bundled mem0 chart). `ci.yml` and
+  `packages: write`: only `release.yml` (the plugin image and chart). `ci.yml` and
   `release-please.yml` hold no `packages` permission and push nothing. Until
   every action is pinned to a full commit SHA (with a Dependabot config to move
-  the pins), a retagged action in either of those two is a path to publishing an
+  the pins), a retagged action there is a path to publishing an
   attacker-built artifact under a legitimate signature.
 - **No `govulncheck` gate.** A Go dependency with a known *reachable*
   vulnerability ships silently today.
 
 ## Explicitly out of scope
 
-- **mem0's own hardening.** The mem0 server (and Qdrant/Ollama when bundled)
+- **mem0's own hardening.** The mem0 server (and its vector store)
   is an external trust: the plugin authenticates to it with the admin token and
   assumes the server is yours. A compromised mem0 is out of this plugin's
   reach — and note that *it does not need the plugin at all* to read

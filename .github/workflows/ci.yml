@@ -100,13 +100,6 @@ jobs:
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Test the chart
-        # Stub mode is an explicit CI opt-in (see render_test.sh): the suite
-        # renders against a local stub while the mem0 mirror is unpublished,
-        # which covers this chart's own templates only. Remove this line once
-        # the mirror is published -- CI should then test against the real
-        # subchart or fail.
-        env:
-          ALLOW_MEM0_STUB: "1"
         run: bash chart/tests/render_test.sh
 
       # --- Image ------------------------------------------------------------

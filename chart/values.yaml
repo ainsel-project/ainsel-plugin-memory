@@ -22,99 +22,24 @@ hub:
   url: http://hub:8080
 
 mem0:
-  # enabled: true bundles the mem0 server: the chart pulls in the mem0 subchart
-  # (see Chart.yaml) and points $MEM0_URL at its in-cluster Service. false --
-  # the default, and today's installs -- renders exactly what this chart always
-  # has: the plugin alone, talking to the mem0 at mem0.url.
-  enabled: false
   # The mem0 REST server this plugin reads and writes, rendered as the
-  # container's $MEM0_URL. Required when mem0.enabled is false, unlike hub.url:
-  # a memory plugin with no memory server is not an install, and the chart
-  # refuses to render without it rather than starting a pod that answers every
-  # call with "mem0 unreachable". It is the address of the mem0 deployment the
-  # operator runs. When mem0.enabled is true the address is computed from the
-  # subchart's Service instead, and setting both is refused: pointing at an
-  # external server while believing the bundled one is running is the same
-  # class of failure the empty digest is refused for.
+  # container's $MEM0_URL. Required, unlike hub.url: a memory plugin with no
+  # memory server is not an install, and the chart refuses to render without it
+  # rather than starting a pod that answers every call with "mem0 unreachable".
+  # The chart does not run mem0 itself: deploy it as its own release and point
+  # this at its Service (docs/mem0.md walks through it).
   url: ""
   apiKeySecret:
     # name and key name the Secret holding the mem0 admin token, rendered as a
     # secretKeyRef on $MEM0_API_KEY. A value would put a token in a values file,
     # which is to say in a Git repo. A mem0 server started with an empty
-    # ADMIN_API_KEY accepts no token at all, so an unauthenticated dev install
-    # of an external mem0 leaves name empty and no reference is rendered (see
+    # ADMIN_API_KEY accepts no token at all, so an unauthenticated install
+    # leaves name empty and no reference is rendered (see
     # chart/tests/render_test.sh).
-    # With mem0.enabled true and name empty, the chart creates the Secret
-    # itself -- <mem0 fullname>-api-key, key "api-key" -- with a generated
-    # token, and the bundled server reads ADMIN_API_KEY from it, so a default
-    # bundled install is authenticated. Set name to bring your own.
     name: ""
     # key is the entry inside that Secret; "api-key" is what a mem0 install
     # creates by convention.
     key: api-key
-
-  # --- bundled server (mem0.enabled: true) ---------------------------------
-  # The dependency named mem0 receives this whole block as its own values
-  # root, so every key below is a value of the mem0 chart, not of this one.
-  # The mirror workflow (.github/workflows/mirror-mem0.yml) asserts that the
-  # pinned subchart understands them; if upstream renames one, the mirror
-  # fails and the pin bumps together with the rename here.
-
-  # Standard subchart naming. memory.mem0.fullname in _helpers.tpl computes
-  # the same name the subchart gives its Service, which is what $MEM0_URL
-  # renders from, so the two cannot drift.
-  nameOverride: ""
-  fullnameOverride: ""
-  service:
-    # The port the bundled mem0 serves. This chart's own service.port is a
-    # different port and stays the plugin's; the render tests pin that moving
-    # one does not move the other.
-    port: 8888
-
-  # Every container the bundled install starts is pinned by digest here, the
-  # same rule the plugin image follows: the upstream chart's appVersion
-  # "latest" / image.tag latest is not acceptable as a plugin default, and
-  # the chart refuses to render a bundled install with any of them empty
-  # (see chart/templates/mem0-validation.yaml). Fill them from the digests
-  # the mirror workflow prints when it publishes a subchart version.
-  image:
-    digest: ""
-  mcp:
-    image:
-      digest: ""
-  qdrant:
-    image:
-      digest: ""
-    persistence:
-      # On by default: a memory server that forgets on restart defeats the
-      # purpose. Note what it does and does not mean -- this is Qdrant's own
-      # claim, separate from the plugin's PVC (which holds only the activity
-      # log). helm uninstall deletes this claim too, so a bundled install's
-      # memories do not survive an uninstall unless the StorageClass retains.
-      enabled: true
-      size: 10Gi
-      # Empty uses the cluster's default StorageClass, like the plugin's PVC.
-      storageClass: ""
-  ollama:
-    image:
-      digest: ""
-
-  # The extraction model runs inside the plugin's 60s MCP request timeout:
-  # every agent add_memory call waits on it. Use a fast flash model --
-  # heavyweight reasoners blow the budget on realistic content and every
-  # agent write times out (-32001). Unlike embedderModel below, this default
-  # is deliberately inherited: empty leaves the subchart's own default in
-  # force, because the model name that fits the timeout is a property of the
-  # mem0 deployment, not of this plugin. The mirror workflow prints the
-  # subchart's default images; the commit that fills the digests should pin a
-  # fast flash model here explicitly once the mirrored default is known.
-  llmModel: ""
-  # mem0's own OpenAI embedder default is broken; these are the working
-  # values. Changing either invalidates the existing Qdrant collection
-  # (ainsel_memories): memories written with one embedder cannot be read
-  # back with another, and a fresh collection is needed.
-  embedderModel: BAAI/bge-small-en-v1.5
-  embeddingDims: 384
 
 persistence:
   # The plugin's own store: the log of memory calls the plugin writes, which is

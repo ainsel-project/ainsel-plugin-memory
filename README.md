@@ -23,37 +23,13 @@ The chart owns everything the plugin needs in the cluster: the Deployment, Servi
 
 ### Which versions go together
 
-| Plugin | Hub (AInsel) | External mem0 chart | Bundled mem0 subchart | Notes |
-|---|---|---|---|---|
-| 0.1.x | ≥ [`530070a`](https://github.com/ainsel-project/ainsel/commit/530070a), and ≥ [`f610c3d`](https://github.com/ainsel-project/ainsel/commit/f610c3d) (`v0.3.0`) for the plugin to grant the skill | ≥ 0.2.2; `update_memory` and `merge_memories` need ≥ 0.4.0 | 0.2.2 (pinned) | A bundled install **cannot sharpen or merge**: the pinned subchart is 0.2.2 and those two calls need the mem0 chart's 0.4.0 route. Forgetting, search and the dreamer's reads work on 0.2.2. Built against plugin API 1.1 (`@ainsel/plugin-sdk` 1.1.0). |
+| Plugin | Hub (AInsel) | mem0 | Notes |
+|---|---|---|---|
+| 0.1.x | ≥ [`530070a`](https://github.com/ainsel-project/ainsel/commit/530070a), and ≥ [`f610c3d`](https://github.com/ainsel-project/ainsel/commit/f610c3d) (`v0.3.0`) for the plugin to grant the skill | A mem0 REST server, run separately ([docs/mem0.md](docs/mem0.md)); `update_memory` and `merge_memories` need one that serves `PUT /memories/{id}` | Built against plugin API 1.1 (`@ainsel/plugin-sdk` 1.1.0). |
 
 The table is the place versions are looked up; [Upgrading](#upgrading) keeps the narrative of why the two hub commits matter. The version and digest to deploy with are printed by `release.yml`'s job summary for every release — `<version>` and the digests below are filled from there.
 
-With `mem0.enabled=true` the chart brings the mem0 server itself up — the mem0 API, Qdrant and Ollama as a Helm subchart — and points the plugin at its in-cluster Service. One command, no mem0 to find and run elsewhere:
-
-```bash
-helm install memory oci://ghcr.io/ainsel-project/charts/memory \
-  --version <version> \
-  --set image.digest=sha256:… \
-  --set mem0.enabled=true \
-  --set mem0.image.digest=sha256:… \
-  --set mem0.mcp.image.digest=sha256:… \
-  --set mem0.qdrant.image.digest=sha256:… \
-  --set mem0.ollama.image.digest=sha256:…
-```
-
-`image.digest` is required (the chart refuses to render without it) because AInsel pins a plugin by digest — that is what ties a running pod to a signed release. The four `mem0.*.digest` values follow the same rule: a bundled install pins every container it starts, including the subchart's, and the render refuses any that are missing. They ship as chart defaults once the subchart pin is mirrored (`.github/workflows/mirror-mem0.yml` prints the values to set); until then pass them as above.
-
-**Where the bundled mem0 comes from.** The subchart is not a copy of some public chart: it is the maintained mem0 chart, packaged and published to `oci://ghcr.io/ainsel-project/charts/mem0` by [`.github/workflows/mirror-mem0.yml`](.github/workflows/mirror-mem0.yml), which verifies it against the render contract the parent templates rely on before pushing. A packaged install pulls it from GHCR and needs no access to anything private. To carry your own mirror, set the workflow's `FORGEJO_HOST` and `FORGEJO_PATH` repository variables and its `FORGEJO_READONLY_TOKEN` secret to your chart source; to need none of that, run an external mem0 (`mem0.enabled=false`, `mem0.url=…`) — the default shape, and the one that asks nothing of this repo.
-
-The bundled server gets its own admin token: the chart generates a Secret on first install and reuses it on every upgrade, so a default bundled install is authenticated on both sides rather than running with an empty `ADMIN_API_KEY`. Set `mem0.apiKeySecret.name` to bring your own.
-
-Two things a bundled install is worth knowing up front:
-
-- **Reachability is already there.** The plugin's NetworkPolicy is ingress-only, and AInsel restricts no egress, so the plugin reaching a mem0 in the same namespace needs no extra rule — nothing to discover at the first "connection refused".
-- **Node sizing.** A bundled install adds the mem0 API, Qdrant and Ollama pods, and Ollama dominates. On a small dev cluster, prefer the external option below.
-
-To point at a mem0 you run elsewhere instead — the shape every install had before `mem0.enabled` — give its address and leave `mem0.enabled` false (the default):
+The chart runs the plugin only, not mem0: deploy a mem0 REST server first and point the plugin at it. [docs/mem0.md](docs/mem0.md) walks through it — the routes the plugin needs, the admin token, the NetworkPolicy, and how to check the result.
 
 ```bash
 helm install memory oci://ghcr.io/ainsel-project/charts/memory \
@@ -62,9 +38,9 @@ helm install memory oci://ghcr.io/ainsel-project/charts/memory \
   --set mem0.url=http://mem0:8888
 ```
 
-`mem0.url` is required when `mem0.enabled` is false, for the same reason as the digest: a memory plugin with no memory server is an install that answers every call with "mem0 unreachable", and a pod that starts only to fail every call is worse than a render that fails. Setting both `mem0.url` and `mem0.enabled=true` is refused rather than silently ignored — an operator who sets both should not end up believing the pod talks to their external mem0 when it talks to the bundled one.
+`image.digest` is required (the chart refuses to render without it) because AInsel pins a plugin by digest — that is what ties a running pod to a signed release. `mem0.url` is required for the same reason: a memory plugin with no memory server is an install that answers every call with "mem0 unreachable", and a pod that starts only to fail every call is worse than a render that fails.
 
-**Updating and merging need a newer mem0.** `update_memory` and `merge_memories` call mem0's `PUT /memories/{id}`, which the AInsel mem0 chart serves from 0.4.0; an external mem0 has to offer the same route. On an older server those two answer `mem0 returned 405` or `mem0 returned 404` and change nothing. Forgetting calls `DELETE /memories/{id}`, which every supported mem0 (chart 0.2.2 included) already serves. Agent memory, search, and the dreamer's reads work on any mem0 the plugin already supported.
+**Updating and merging need a newer mem0.** `update_memory` and `merge_memories` call mem0's `PUT /memories/{id}`, so the mem0 you run has to offer that route. On an older server those two answer `mem0 returned 405` or `mem0 returned 404` and change nothing. Forgetting calls `DELETE /memories/{id}`, which every supported mem0 already serves. Agent memory, search, and the dreamer's reads work on any mem0 the plugin already supported.
 
 To see it in a console before any release is signed, use AInsel's own [development loop](https://github.com/ainsel-project/ainsel/blob/main/docs/writing-a-plugin.md#the-development-loop) — install `./chart` with your own digest on a dev install that sets `plugins.requireSignature: false`, approve the declared permissions, and watch `kubectl get plugin memory` until the Ready column reads `Ready`. Standalone (`docker run`, no hub) answers the JSON routes but shows nothing: outside a console nothing answers `/api/v1/plugins/memory/api`, and no agent call reaches `/mcp` without the hub.
 
@@ -91,14 +67,8 @@ To sign with your own key instead, add it under `plugins.signing.keys` and point
 | Value | Meaning |
 |---|---|
 | `image.repository`, `image.digest` | What runs. The digest is required; a mutable tag is never deployed. |
-| `mem0.enabled` | Bundle the mem0 server (subchart) instead of pointing at an external one. `false` by default, and `false` renders exactly what this chart always rendered. |
-| `mem0.url` | The mem0 REST server, rendered as `$MEM0_URL`. Required when `mem0.enabled` is false; must be empty when it is true (both set is refused). |
-| `mem0.apiKeySecret.name` / `.key` | A Secret holding the mem0 admin token, rendered as a `secretKeyRef` on `$MEM0_API_KEY`. For an external mem0 with no `ADMIN_API_KEY`, leave `name` empty — an unauthenticated dev server accepts no token at all. With `mem0.enabled=true` and `name` empty, the chart generates the Secret (once: an existing one is reused on upgrade, so the token does not rotate out from under the plugin pod). A token in `values.yaml` is a token in a Git repo. |
-| `mem0.service.port` | The port the bundled mem0 serves (default 8888) — the mem0's own port. `service.port` is the plugin's, and moving one does not move the other. |
-| `mem0.image.digest`, `mem0.mcp.image.digest`, `mem0.qdrant.image.digest`, `mem0.ollama.image.digest` | Digest pins for every container the bundled install starts. Required when `mem0.enabled=true`, same rule as the plugin image. |
-| `mem0.qdrant.persistence.enabled` / `size` / `storageClass` | The vector store's volume — where the memories actually live when the server is bundled. On by default (10Gi, cluster default class). Note the lifetime: this claim is the memories, the plugin's own PVC is only the activity log, and `helm uninstall` deletes both unless the StorageClass retains. |
-| `mem0.llmModel` | The extraction model every agent `add_memory` waits on. It runs inside the plugin's 60s MCP request timeout: use a fast flash model — a heavyweight reasoner blows the budget on realistic content and every agent write times out (`-32001`). Empty (the default) inherits the subchart's default deliberately; set it explicitly to own that choice. |
-| `mem0.embedderModel` / `embeddingDims` | The embedder memories are written with (`BAAI/bge-small-en-v1.5` / 384; mem0's own OpenAI default is broken). Changing either invalidates the existing Qdrant collection (`ainsel_memories`) — you need a fresh collection, not an upgrade. |
+| `mem0.url` | The mem0 REST server, rendered as `$MEM0_URL`. Required. The chart does not run mem0 itself ([docs/mem0.md](docs/mem0.md)). |
+| `mem0.apiKeySecret.name` / `.key` | A Secret holding the mem0 admin token, rendered as a `secretKeyRef` on `$MEM0_API_KEY`. For a mem0 with no `ADMIN_API_KEY`, leave `name` empty — an unauthenticated server accepts no token at all. A token in `values.yaml` is a token in a Git repo. |
 | `hub.url` | Where the plugin reaches the hub (`$HUB_URL`, default `http://hub:8080`). Empty means standalone: the plugin runs, and the views that need the hub say they cannot tell what there is to see. |
 | `persistence.enabled` / `size` / `storageClass` | The activity log's volume, mounted at `/data` (`$DATA_DIR`). The container's root filesystem is read-only, so this is the one place it may write. |
 | `service.port` | The one port this chart owns: container port, `$PORT`, Service port and the NetworkPolicy's allowed port all render from it. |
@@ -156,7 +126,7 @@ The limits are the plugin's, not the dreamer's prompt:
 
 **Requirements and limits.**
 
-- `update_memory` and `merge_memories` need a mem0 that serves `PUT /memories/{id}`: the AInsel mem0 chart from 0.4.0. The subchart bundled here still pins 0.2.2, so a bundled install can sharpen nothing until that pin moves; `delete_memories` works on both.
+- `update_memory` and `merge_memories` need a mem0 that serves `PUT /memories/{id}`; `delete_memories` works on any supported mem0.
 - A dreamer gets no agent-level tool grant, because the hub's tool catalog cannot list a plugin's tools. This works while an empty grant allows everything. When [ainsel #368](https://github.com/ainsel-project/ainsel/issues/368) makes an empty grant deny all, the hub has to learn plugin tools first.
 - A target with more than 1000 memories is dreamed partially: the tools read at most 1000.
 
@@ -172,11 +142,9 @@ On uninstall, see [Uninstalling](#uninstalling): the dreamers and triggers are l
 
 Deleting the `Plugin` CR (or `helm uninstall memory`) removes the chart's cluster objects and, with the CR, the two plugin-authored rows: `plugin-memory` and `memory-usage`. What stays behind, on purpose:
 
-- **mem0's memories.** Uninstalling never deletes one. The only forgetting the plugin does is a dreamer's `delete_memories`, within its limits, while it is installed. To forget an agent's memories wholesale, delete them in mem0 (its `user_id` is the agent's AInsel id). With the server bundled (`mem0.enabled=true`), they live on Qdrant's claim, not the plugin's PVC — and `helm uninstall` deletes that claim too, so a bundled install's memories do not survive an uninstall unless the StorageClass retains. A reinstall starts with an empty register, not a restored one.
+- **mem0's memories.** Uninstalling never deletes one. The only forgetting the plugin does is a dreamer's `delete_memories`, within its limits, while it is installed. To forget an agent's memories wholesale, delete them in mem0 (its `user_id` is the agent's AInsel id). mem0 runs as its own release, so `helm uninstall memory` leaves its store untouched.
 - **The activity log** on the PVC (`/data`). `helm uninstall` deletes the claim it created; a retained or statically-provisioned volume keeps the rows until the volume is reclaimed.
 - **Dreamers and their triggers.** The hub's uninstall deletes only the `Plugin` CR, the `plugin-memory` MCP row and the plugin's skill rows; agents and triggers made through the platform API stay in place ([writing-a-plugin.md, "Uninstalling Leaves What You Created"](https://github.com/ainsel-project/ainsel/blob/main/docs/writing-a-plugin.md#uninstalling-leaves-what-you-created); the hub source at origin/main has no `managedBy` cleanup on CR delete). So every dreamer agent and cron trigger stays, while its dream tools stop answering, because the plugin is gone. The triggers are disabled and fire only when the plugin enables one, so with the plugin gone they no longer fire; deleting them is still the cleanup. Turning dreaming off on the Dreaming page *before* uninstalling is the clean path. Afterwards the two are removed differently. The dream cron triggers carry no `managedBy`, so any writer of the group can delete them in the console. The dreamer agents are plugin-managed: the hub API answers `409` to an edit or delete even from an admin, so they are removed in the cluster with `kubectl delete agent <id>`. The bindings and the change log stay in the plugin's SQLite on its PVC, with the activity log.
-- **The generated admin-token Secret** (bundled installs with no `mem0.apiKeySecret.name`). It goes with the release; a fresh install generates a fresh token.
-
 A wiring made by the Setup wizard detaches itself: the installs table's Remove takes back exactly the rows that wiring added — the MCP server off the image where no other wiring of that image claims it, the skill off the agent it was granted to — leaving anything a hand-wiring or another agent's wiring put in place. What the wizard did not add stays where it is, and detaching it — like removing an old `mem0` MCP server an earlier setup registered by hand — is an edit in AInsel's own UI, not the plugin's to undo.
 
 ## Upgrading
