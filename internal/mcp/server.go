@@ -75,7 +75,7 @@ func NewHandler(version string, res caller.Resolver, mem *mem0.Client, log *acti
 	for _, opt := range opts {
 		opt(&o)
 	}
-	admin := setupTools{setup: o.setup}
+	admin := setupTools(o)
 	s.AddTool(getSettingsTool(), admin.getSettings)
 	s.AddTool(updateSettingsTool(), admin.updateSettings)
 	s.AddTool(getDreamingStatusTool(), admin.getDreamingStatus)
