@@ -36,52 +36,6 @@ Name of the PersistentVolumeClaim the plugin's store lives on.
 {{- end -}}
 
 {{/*
-Name the mem0 subchart gives its objects. It replicates the standard Helm
-fullname logic for a dependency named mem0 -- fullnameOverride, else
-release-name plus chart name -- because the subchart's Service name is only
-known after the subchart renders, and $MEM0_URL has to name it. The mirror
-workflow asserts the pinned subchart's fullname helper honours
-fullnameOverride the same way; if it ever stops doing so, the pin does not
-ship.
-*/}}
-{{- define "memory.mem0.fullname" -}}
-{{- if .Values.mem0.fullnameOverride -}}
-{{- .Values.mem0.fullnameOverride | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- $name := default "mem0" .Values.mem0.nameOverride -}}
-{{- if contains $name .Release.Name -}}
-{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
-The in-cluster address of the bundled mem0, rendered as $MEM0_URL when
-mem0.enabled is true. Its port is mem0.service.port -- the mem0's own port,
-not this chart's service.port, which the plugin's container, Service and
-NetworkPolicy render from. The two are deliberately independent.
-*/}}
-{{- define "memory.mem0.url" -}}
-{{- printf "http://%s.%s.svc:%v" (include "memory.mem0.fullname" .) .Release.Namespace .Values.mem0.service.port -}}
-{{- end -}}
-
-{{/*
-The Secret holding the mem0 admin token. An explicit mem0.apiKeySecret.name
-always wins; with the bundled server and no name, it is the conventional
-<mem0 fullname>-api-key that mem0-secret.yaml creates and the subchart reads
-ADMIN_API_KEY from -- both sides compute it here, so they cannot drift.
-*/}}
-{{- define "memory.mem0.secretName" -}}
-{{- if .Values.mem0.apiKeySecret.name -}}
-{{- .Values.mem0.apiKeySecret.name -}}
-{{- else -}}
-{{- printf "%s-api-key" (include "memory.mem0.fullname" .) | trunc 63 | trimSuffix "-" -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
 Common labels. `ainsel.dev/plugin` is what identifies the objects as belonging
 to this plugin, the rest are the Kubernetes recommended labels.
 */}}

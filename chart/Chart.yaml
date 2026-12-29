@@ -6,8 +6,3 @@ description: >-
 type: application
 version: 0.1.0
 appVersion: 0.1.0
-dependencies:
-  - name: mem0
-    version: 0.2.2
-    repository: oci://ghcr.io/ainsel-project/charts
-    condition: mem0.enabled

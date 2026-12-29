@@ -106,20 +106,6 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
-      # The bundled mem0 subchart (chart/Chart.yaml dependencies) must be
-      # resolved before packaging: helm package bundles the dependency into the
-      # parent tarball, so installers of the packaged chart resolve nothing of
-      # their own beyond the registry this pushes to. The GHCR login above is
-      # what helm reads for the oci:// dependency.
-      - name: Resolve chart dependencies
-        run: |
-          set -euo pipefail
-          if [ -f chart/Chart.lock ]; then
-            helm dependency build chart
-          else
-            helm dependency update chart
-          fi
-
       # The chart is named after the plugin, so its name is read from Chart.yaml
       # instead of being hardcoded here: a template user renames the chart and
       # nothing else has to change.

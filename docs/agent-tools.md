@@ -79,7 +79,7 @@ No dream tool takes an agent argument. The target is read from the binding of th
   - the target holds no memories (`nothing to forget`).
 - Forgets are serialised inside the process, so parallel delete calls cannot each read the same count. The chart runs one replica.
 
-**What mem0 must offer.** `update_memory` and `merge_memories` call mem0's `PUT /memories/{id}`. The AInsel mem0 chart from 0.4.0 serves it, and an external mem0 must offer the same route. Against an older server those two answer `mem0 returned 405` or `mem0 returned 404` rather than changing anything. `delete_memories` calls `DELETE /memories/{id}`, which every supported mem0 (chart 0.2.2 included) serves. `get_dream_context` and `list_dream_memories` are unaffected.
+**What mem0 must offer.** `update_memory` and `merge_memories` call mem0's `PUT /memories/{id}`. The mem0 you run must offer that route ([mem0.md](mem0.md)). Against an older server those two answer `mem0 returned 405` or `mem0 returned 404` rather than changing anything. `delete_memories` calls `DELETE /memories/{id}`, which every supported mem0 serves. `get_dream_context` and `list_dream_memories` are unaffected.
 
 ## What a dream leaves in the log
 

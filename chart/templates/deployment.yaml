@@ -55,34 +55,22 @@ spec:
             # calls disabled.
             - name: HUB_URL
               value: {{ .Values.hub.url | quote }}
-            # The mem0 server this plugin reads and writes. External (the
-            # default): required, unlike HUB_URL -- there is no in-cluster mem0
-            # to fall back to when none is bundled, and a memory plugin with no
-            # memory server would answer every call with "mem0 unreachable"
-            # while rendering as a healthy install. Bundled (mem0.enabled):
-            # computed from the subchart's own Service, so the address cannot
-            # drift from the name the Service actually gets.
+            # The mem0 server this plugin reads and writes. Required, unlike
+            # HUB_URL: the chart does not run mem0 itself (see docs/mem0.md), and a
+            # memory plugin with no memory server would answer every call with
+            # "mem0 unreachable" while rendering as a healthy install.
             - name: MEM0_URL
-              {{- if .Values.mem0.enabled }}
-              value: {{ include "memory.mem0.url" . | quote }}
-              {{- else }}
               value: {{ required "mem0.url is required" .Values.mem0.url | quote }}
-              {{- end }}
             # The mem0 admin token, read from a Secret rather than a value: a token
             # in values.yaml is a token in a Git repo. A mem0 server started with an
             # empty ADMIN_API_KEY accepts no token, so an unauthenticated install
-            # of an external mem0 leaves mem0.apiKeySecret.name empty and no
-            # reference is rendered. With the bundled server the reference is
-            # always there: mem0-secret.yaml creates the Secret with a generated
-            # token when no name is given, and the subchart reads its
-            # ADMIN_API_KEY from the same conventional name (see
-            # memory.mem0.secretName).
-            {{- if or .Values.mem0.enabled .Values.mem0.apiKeySecret.name }}
+            # leaves mem0.apiKeySecret.name empty and no reference is rendered.
+            {{- if .Values.mem0.apiKeySecret.name }}
             - name: MEM0_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "memory.mem0.secretName" . | quote }}
-                  key: {{ $.Values.mem0.apiKeySecret.key | quote }}
+                  name: {{ .Values.mem0.apiKeySecret.name | quote }}
+                  key: {{ .Values.mem0.apiKeySecret.key | quote }}
             {{- end }}
             # The key the plugin seals the dreaming provider's API key with: the
             # chart-made Secret, or the one the operator named. Optional: a

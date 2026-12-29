@@ -8,15 +8,10 @@
 # the objects the chart is made of, the names that have to agree across them,
 # the labels and peers AInsel's own platform NetworkPolicy needs to reach a
 # plugin pod, the rule that .Values.service.port is the only place a port comes
-# from, the two addresses the plugin needs to work at all (the hub's and mem0's,
-# external or bundled), the bundled mem0: its refusal combinations, its
-# in-cluster address, its digest-pinned images and its generated admin-token
-# Secret, and the install store: the claim, the mount it is mounted at and the
-# $DATA_DIR that points at it.
-#
-# The default (mem0.enabled=false) render is the backward-compatibility
-# contract: every existing check here runs in that mode, and the bundled checks
-# never replace one of them.
+# from, the two addresses the plugin needs to work at all (the hub's and the
+# external mem0's -- the chart does not run mem0 itself, see docs/mem0.md), and
+# the install store: the claim, the mount it is mounted at and the $DATA_DIR
+# that points at it.
 #
 # Usage: bash chart/tests/render_test.sh
 set -euo pipefail
@@ -29,13 +24,6 @@ REPOSITORY="ghcr.io/ainsel-project/ainsel-plugin-memory"
 # A mem0 address long enough to be a real one. Required by the template, so every
 # render but the ones that check that refusal have to pass it.
 MEM0_URL="http://mem0.data.svc.cluster.local:8888"
-# The digests a bundled install pins every subchart container to; the chart
-# refuses to render a bundled install without them, so the bundled renders
-# below pass them.
-BUNDLED_IMAGE_DIGEST="sha256:0b1c2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90"
-BUNDLED_MCP_DIGEST="sha256:1c2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1"
-BUNDLED_QDRANT_DIGEST="sha256:2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2"
-BUNDLED_OLLAMA_DIGEST="sha256:3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3"
 
 if ! command -v helm >/dev/null 2>&1; then
   echo "FAIL helm is required to render the chart" >&2
@@ -48,126 +36,14 @@ fail() {
   exit 1
 }
 
-# The mem0 subchart must be resolved before anything renders, bundled or not:
-# helm refuses to load a chart whose declared dependency is missing, even when
-# its condition is false. It comes from the OCI mirror of the upstream chart
-# (.github/workflows/mirror-mem0.yml); a fresh checkout has no charts/.
-#
-# The mirror is bootstrapped by hand the first time (the workflow can only be
-# dispatched from main, and main only carries it after this chart has merged),
-# so the mirror may not exist yet when these tests run. If resolution fails
-# specifically because the pinned chart is not in the registry, the tests
-# render against a local stub instead: every check below asserts this chart's
-# own templates -- the addresses, refusals, Secret and labels it computes --
-# and none of them reads the subchart's templates. The subchart's contract is
-# asserted by the mirror workflow before it publishes. The stub renders
-# nothing, is removed again on exit -- and its removal is asserted there, so a
-# stub can neither survive into a package nor silently replace the real
-# dependency without the run saying so. On CI (CI=true) the stub additionally
-# needs an explicit ALLOW_MEM0_STUB=1: a green suite that rendered against a
-# stub says nothing about the real subchart, so CI fails loudly on a missing
-# mirror unless a maintainer accepts the stub verdict.
-CHART_OCI_HINT="oci://ghcr.io/ainsel-project/charts"
-STUB_SUBCHART=""
-# mem0_pin reads the pinned mem0 dependency version from Chart.yaml. It parses
-# the dependency entry itself instead of matching "version:" anywhere after
-# "- name: mem0": after a field reorder in the dependency block, the grep-style
-# extraction hands the stub an empty or wrong version, and the stub then stops
-# matching the pin the mirror workflow checks against.
-mem0_pin() {
-  python3 - "$CHART_DIR/Chart.yaml" << 'PY'
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1])) or {}
-for dep in d.get("dependencies") or []:
-    if dep.get("name") == "mem0":
-        print(dep["version"])
-        break
-PY
-}
-# python3 with PyYAML is present on the CI runner but not guaranteed on every
-# dev machine; the fallback stays inside the mem0 dependency entry -- the
-# failure mode of the previous extraction was matching a version: outside it --
-# and stops at the next dependency or dedent.
-mem0_pin_fallback() {
-  awk '
-    /^dependencies:/ { deps = 1; next }
-    deps && /^[^[:space:]#-]/ { exit }
-    deps && /^[[:space:]]*-[[:space:]]*name:[[:space:]]*mem0[[:space:]]*$/ { inmem = 1; next }
-    inmem && /^[[:space:]]*-[[:space:]]/ { exit }
-    inmem && /^[[:space:]]*version:/ { gsub(/["'"'"']/, "", $2); print $2; exit }
-  ' "$CHART_DIR/Chart.yaml"
-}
-stub_subchart() {
-  local pin
-  pin="$(mem0_pin 2>/dev/null)" || true
-  [ -n "$pin" ] || pin="$(mem0_pin_fallback)" || true
-  [ -n "$pin" ] || fail "cannot read the mem0 dependency version from Chart.yaml"
-  mkdir -p "$CHART_DIR/charts/mem0/templates"
-  printf 'apiVersion: v2\nname: mem0\nversion: %s\ndescription: bootstrap stub, renders nothing; not the mirrored mem0 chart\n' "$pin" \
-    > "$CHART_DIR/charts/mem0/Chart.yaml"
-  STUB_SUBCHART="$CHART_DIR/charts/mem0"
-  # Never leave the stub behind: a stub surviving into helm package would ship
-  # as the bundled dependency, which is exactly the silent divergence the
-  # no-vendoring rule in .gitignore exists to prevent. The removal is asserted
-  # on the same exit -- belt-and-braces over the trap.
-  trap 'rm -rf "${STUB_SUBCHART:-}"; rc=$?; if [ -n "${STUB_SUBCHART:-}" ] && [ -e "${STUB_SUBCHART}" ]; then echo "FAIL the stub subchart survived at ${STUB_SUBCHART}" >&2; exit 1; fi; exit "$rc"' EXIT
-  {
-    echo "WARN the pinned mem0 subchart is not in $CHART_OCI_HINT yet."
-    echo "WARN Rendering against a local stub: the checks below cover this chart's own"
-    echo "WARN templates only. Publish the mirror (.github/workflows/mirror-mem0.yml)"
-    echo "WARN to render and test against the real subchart."
-  } >&2
-}
-if ! ls "$CHART_DIR"/charts/mem0-*.tgz >/dev/null 2>&1 && [ ! -d "$CHART_DIR/charts/mem0" ]; then
-  if [ -f "$CHART_DIR/Chart.lock" ]; then
-    resolve_out="$(helm dependency build "$CHART_DIR" 2>&1)" || resolve_rc=$?
-  else
-    resolve_out="$(helm dependency update "$CHART_DIR" 2>&1)" || resolve_rc=$?
-  fi
-  if [ "${resolve_rc:-0}" -ne 0 ]; then
-    case "$resolve_out" in
-    *"response status code 404"* | *"404 Not Found"* | *"manifest unknown"* | *"response status code 403"* | *"403 Forbidden"*)
-      # The pinned chart is not in the registry: exactly the bootstrap case the
-      # stub exists for. Anything else -- an auth misconfiguration (a bare
-      # "denied"), a transient upstream 404 on a different path, a malformed
-      # repository -- must fail the run, not quietly downgrade the suite to
-      # stub mode on CI.
-      if [ "${CI:-}" = "true" ] && [ "${ALLOW_MEM0_STUB:-}" != "1" ]; then
-        printf '%s\n' "$resolve_out" >&2
-        fail "the pinned mem0 chart is not in $CHART_OCI_HINT. Publish the mirror (.github/workflows/mirror-mem0.yml); set ALLOW_MEM0_STUB=1 only to accept a stub-only render run on CI"
-      fi
-      stub_subchart
-      ;;
-    *)
-      printf '%s\n' "$resolve_out" >&2
-      fail "helm dependency resolution failed: is the pinned mem0 chart in $CHART_OCI_HINT?"
-      ;;
-    esac
-  fi
-fi
-
 # render renders the chart with the digest and a mem0 address set; extra arguments
 # (values flags, --set/--show-only) are passed through, so a later --set wins.
 render() {
   helm template t "$CHART_DIR" --set "image.digest=${DIGEST}" --set "mem0.url=${MEM0_URL}" "$@"
 }
 
-# render_bundled renders the chart with the bundled mem0 on: no mem0.url (the
-# both-set combination is itself refused), and every subchart container
-# digest-pinned, which is what a real bundled values file carries.
-render_bundled() {
-  helm template t "$CHART_DIR" --namespace t-ns \
-    --set "image.digest=${DIGEST}" \
-    --set "mem0.enabled=true" \
-    --set "mem0.image.digest=${BUNDLED_IMAGE_DIGEST}" \
-    --set "mem0.mcp.image.digest=${BUNDLED_MCP_DIGEST}" \
-    --set "mem0.qdrant.image.digest=${BUNDLED_QDRANT_DIGEST}" \
-    --set "mem0.ollama.image.digest=${BUNDLED_OLLAMA_DIGEST}" \
-    "$@"
-}
-
 # without_dreaming_key drops the dreaming-key Secret document from a render on
-# stdin, so the mem0 Secret checks keep asserting only the mem0 Secrets.
+# stdin, so the Secret checks below can assert there is no other Secret.
 without_dreaming_key() {
   awk 'BEGIN { RS = "\n---\n"; ORS = "\n---\n" } !/-dreaming-key\n/ || !/kind: Secret/ { print }'
 }
@@ -195,38 +71,6 @@ case "$out" in
 *"mem0.url is required"*) pass "render without mem0.url fails with 'mem0.url is required'" ;;
 *) fail "helm template without mem0.url failed for another reason: $out" ;;
 esac
-
-# --- (a3) bundled and external at once: the render must refuse ----------------
-#
-# "url is ignored when enabled" would let an operator who sets both believe they
-# are pointed at their external mem0 while the pod talks to the bundled one. The
-# chart refuses instead, the same way it refuses an empty digest.
-
-if out="$(helm template t "$CHART_DIR" --set "image.digest=${DIGEST}" --set "mem0.enabled=true" --set "mem0.url=${MEM0_URL}" 2>&1)"; then
-  fail "helm template with mem0.enabled and mem0.url both set succeeded, expected it to fail"
-fi
-case "$out" in
-*"mem0.url is ignored when mem0.enabled is true"*)
-  pass "render with mem0.enabled and mem0.url both set fails with 'mem0.url is ignored when mem0.enabled is true'" ;;
-*) fail "render with both set failed for another reason: $out" ;;
-esac
-
-# --- (a4) a bundled render with an unpinned subchart image must refuse -------
-
-for missing in mem0.image.digest mem0.mcp.image.digest mem0.qdrant.image.digest mem0.ollama.image.digest; do
-  if out="$(helm template t "$CHART_DIR" --set "image.digest=${DIGEST}" --set "mem0.enabled=true" \
-      --set "mem0.image.digest=${BUNDLED_IMAGE_DIGEST}" \
-      --set "mem0.mcp.image.digest=${BUNDLED_MCP_DIGEST}" \
-      --set "mem0.qdrant.image.digest=${BUNDLED_QDRANT_DIGEST}" \
-      --set "mem0.ollama.image.digest=${BUNDLED_OLLAMA_DIGEST}" \
-      --set "${missing}=" 2>&1)"; then
-    fail "helm template with ${missing} empty succeeded, expected it to fail"
-  fi
-  case "$out" in
-  *"${missing} is required"*) pass "render with empty ${missing} fails with '${missing} is required'" ;;
-  *) fail "render with empty ${missing} failed for another reason: $out" ;;
-  esac
-done
 
 # --- (b) with a digest: every object renders as AInsel expects ---------------
 
@@ -552,97 +396,15 @@ for bad in 'networkPolicy.allowFrom=null' 'networkPolicy.allowFrom[0]=null'; do
   esac
 done
 
-# --- (e) the bundled mem0 ------------------------------------------------------
+# --- the chart renders no mem0 of its own --------------------------------------
 #
-# With mem0.enabled the chart brings the server itself up and points the plugin
-# at it. The plugin's own objects must all still render -- bundling is additive.
-
-bundled="$(render_bundled)"
-
-bundled_deployment="$(render_bundled --show-only templates/deployment.yaml)"
-grep -qE -- '^[[:space:]]*- name: MEM0_URL$' <<<"$bundled_deployment" ||
-  fail "bundled container has no MEM0_URL env: $bundled_deployment"
-# The address is the subchart's own Service, computed by memory.mem0.url: the
-# standard fullname of a dependency named mem0 under release t, in the release
-# namespace, on mem0.service.port.
-grep -qF 'value: "http://t-mem0.t-ns.svc:8888"' <<<"$bundled_deployment" ||
-  fail "bundled MEM0_URL does not point at the in-cluster mem0 Service: $bundled_deployment"
-pass "bundled MEM0_URL points at the in-cluster mem0 Service"
-
-# mem0.service.port is the mem0's port and moves MEM0_URL...
-moved_mem0="$(render_bundled --set mem0.service.port=9999 --show-only templates/deployment.yaml)"
-grep -qF 'value: "http://t-mem0.t-ns.svc:9999"' <<<"$moved_mem0" ||
-  fail "mem0.service.port=9999 does not move MEM0_URL: $moved_mem0"
-pass "mem0.service.port=9999 moves MEM0_URL to 9999"
-# ...and this chart's service.port is the plugin's and must not. The chart owns
-# one port and mem0 owns its own; conflating them would send the hub to a port
-# nothing serves, or the plugin to a mem0 that is not there.
-moved_plugin="$(render_bundled --set service.port=9090 --show-only templates/deployment.yaml)"
-grep -qF 'value: "http://t-mem0.t-ns.svc:8888"' <<<"$moved_plugin" ||
-  fail "service.port=9090 moved MEM0_URL, which is mem0's own port: $moved_plugin"
-grep -qF 'containerPort: 9090' <<<"$moved_plugin" ||
-  fail "service.port=9090 did not move the plugin's containerPort: $moved_plugin"
-pass "service.port=9090 moves the plugin's port and leaves MEM0_URL alone"
-
-# A fullnameOverride moves the subchart's Service name, and MEM0_URL with it:
-# the two are computed by the same rule on both sides of the dependency edge.
-moved_name="$(render_bundled --set mem0.fullnameOverride=mem0-shared --show-only templates/deployment.yaml)"
-grep -qF 'value: "http://mem0-shared.t-ns.svc:8888"' <<<"$moved_name" ||
-  fail "mem0.fullnameOverride does not move MEM0_URL: $moved_name"
-pass "mem0.fullnameOverride moves MEM0_URL with the subchart's Service"
-
-# Every image a bundled install starts is pinned by digest -- no tag-form image
-# may survive into a bundled render, the plugin's own included. This is the
-# rule that keeps the mem0 chart's appVersion latest out of a plugin default.
-tag_form="$(grep -E '^[[:space:]]*image: ' <<<"$bundled" | grep -v '@sha256:' || true)"
-if [ -n "$tag_form" ]; then
-  fail "bundled render contains tag-form images: $tag_form"
-fi
-pass "bundled render pins every image by digest (no tag-form image: lines)"
-
-# The admin-token Secret: rendered once, named by convention, and referenced by
-# the plugin. The mem0 server reads the same conventional name (the mirror
-# workflow asserts the pinned subchart consumes ADMIN_API_KEY from it).
-grep -qE -- '^[[:space:]]*kind: Secret$' <<<"$bundled" ||
-  fail "bundled render creates no admin-token Secret"
-secrets="$(grep -cE -- '^[[:space:]]*kind: Secret$' <<<"$(without_dreaming_key <<<"$bundled")" || true)"
-[ "$secrets" = "1" ] ||
-  fail "bundled render creates ${secrets} Secrets, expected exactly the one admin-token Secret"
-pass "bundled render creates exactly one admin-token Secret"
-grep -qE -- '^[[:space:]]*name: t-mem0-api-key$' <<<"$bundled" ||
-  fail "the admin-token Secret is not named t-mem0-api-key (memory.mem0.secretName's convention)"
-pass "the admin-token Secret carries the conventional name"
-grep -qE -- '^[[:space:]]*name: "t-mem0-api-key"$' <<<"$bundled_deployment" ||
-  fail "the plugin's MEM0_API_KEY does not reference the generated Secret: $bundled_deployment"
-pass "the plugin's MEM0_API_KEY references the generated Secret"
-
-# A generated token must be valid base64 of 32 characters -- the Secret renders
-# under data, so the value is the encoded form.
-token="$(grep -E '^  "api-key": ' <<<"$bundled" | head -1 | sed 's/^  "api-key": "\(.*\)"$/\1/')"
-[ -n "$token" ] || fail "could not read the generated token from the Secret"
-if ! decoded="$(printf '%s' "$token" | base64 -d 2>/dev/null)" || [ "${#decoded}" -ne 32 ]; then
-  fail "the generated token is not 32 characters of valid base64: '$token'"
-fi
-pass "the generated token is 32 characters, base64-encoded in the Secret"
-
-# Bringing your own Secret removes the generated one and points both sides at
-# the named Secret (the name passes into the subchart with the rest of the
-# mem0 block).
-byo="$(render_bundled --set mem0.apiKeySecret.name=my-mem0-token)"
-if grep -qE -- '^[[:space:]]*kind: Secret$' <<<"$(without_dreaming_key <<<"$byo")"; then
-  fail "mem0.apiKeySecret.name set, the chart still generates a Secret"
-fi
-pass "mem0.apiKeySecret.name suppresses the generated Secret"
-grep -qE -- '^[[:space:]]*name: "my-mem0-token"$' <(render_bundled --set mem0.apiKeySecret.name=my-mem0-token --show-only templates/deployment.yaml) ||
-  fail "MEM0_API_KEY does not name the Secret the operator gave"
-pass "MEM0_API_KEY names the Secret the operator gave"
-
-# The bundled path never needs mem0.url, and the external path never renders
-# the bundled objects: switching modes must not leave the other one's debris.
+# mem0 runs as its own release (docs/mem0.md). Apart from the dreaming key, the
+# chart creates no Secret: no generated mem0 admin token, nothing a mem0 server
+# would read.
 if grep -qE -- '^[[:space:]]*kind: Secret$' <<<"$(render | without_dreaming_key)"; then
-  fail "external render (mem0.enabled=false) generates a mem0 admin-token Secret"
+  fail "render generates a Secret other than the dreaming key"
 fi
-pass "external render generates no mem0 Secret"
+pass "render generates no Secret but the dreaming key"
 
 # --- (e) the dreaming key -----------------------------------------------------
 
@@ -675,22 +437,12 @@ pass "dreaming.keySecret suppresses the Secret and names the operator's"
 
 # --- (d) the chart lints -----------------------------------------------------
 
-# Lint the chart as it is installed, in both modes: an external mem0 with
-# mem0.url set, and a bundled one with the subchart digests. A lint of a render
-# no install ever makes checks nothing.
+# Lint the chart as it is installed: with image.digest and mem0.url set. A lint
+# of a render no install ever makes checks nothing.
 if ! lint_out="$(helm lint "$CHART_DIR" --set "image.digest=${DIGEST}" --set "mem0.url=http://mem0:8000" 2>&1)"; then
-  fail "helm lint failed (external mem0): ${lint_out}"
+  fail "helm lint failed: ${lint_out}"
 fi
-pass "helm lint passes with image.digest and mem0.url set (external mem0)"
+pass "helm lint passes with image.digest and mem0.url set"
 
-if ! lint_out="$(render_bundled >/dev/null 2>&1 && helm lint "$CHART_DIR" --set "image.digest=${DIGEST}" \
-    --set "mem0.enabled=true" \
-    --set "mem0.image.digest=${BUNDLED_IMAGE_DIGEST}" \
-    --set "mem0.mcp.image.digest=${BUNDLED_MCP_DIGEST}" \
-    --set "mem0.qdrant.image.digest=${BUNDLED_QDRANT_DIGEST}" \
-    --set "mem0.ollama.image.digest=${BUNDLED_OLLAMA_DIGEST}" 2>&1)"; then
-  fail "helm lint failed (bundled mem0): ${lint_out}"
-fi
-pass "helm lint passes with mem0.enabled=true and the subchart digests (bundled mem0)"
 
 printf '\nAll chart render checks passed.\n'
