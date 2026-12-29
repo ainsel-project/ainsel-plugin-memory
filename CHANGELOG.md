@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/ainsel-project/ainsel-plugin-memory/compare/v0.1.0...v0.1.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **chart:** run against an external mem0 only; drop the unpublished mem0 subchart ([30f385e](https://github.com/ainsel-project/ainsel-plugin-memory/commit/30f385e048c7c6560992b23a6e6bae27c0590fb2))
+* **chart:** run against an external mem0 only; drop the unpublished mem0 subchart ([e915e8e](https://github.com/ainsel-project/ainsel-plugin-memory/commit/e915e8e766e3b86b9c454090e3b7d150da5542cb))
+
 ## 0.1.0 (2026-12-29)
 
 
