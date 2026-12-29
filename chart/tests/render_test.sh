@@ -405,6 +405,11 @@ if grep -qE -- '^[[:space:]]*kind: Secret$' <<<"$(render | without_dreaming_key)
   fail "render generates a Secret other than the dreaming key"
 fi
 pass "render generates no Secret but the dreaming key"
+# Naming your own mem0 token Secret only references it: the chart never creates it.
+if grep -qE -- '^[[:space:]]*kind: Secret$' <<<"$(render --set 'mem0.apiKeySecret.name=mem0-key' | without_dreaming_key)"; then
+  fail "render with mem0.apiKeySecret.name creates a Secret of its own"
+fi
+pass "mem0.apiKeySecret.name references the operator's Secret without creating one"
 
 # --- (e) the dreaming key -----------------------------------------------------
 

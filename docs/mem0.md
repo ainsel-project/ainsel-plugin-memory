@@ -81,8 +81,11 @@ metadata:
   name: mem0-allow-memory-plugin
   namespace: <mem0-namespace>
 spec:
+  # Only the mem0 server: an empty selector would open every pod in the
+  # namespace to the plugin. Use the labels your mem0 Deployment sets.
   podSelector:
-    matchLabels: {}            # your mem0 server pods' labels
+    matchLabels:
+      app.kubernetes.io/name: mem0
   policyTypes: [Ingress]
   ingress:
     - from:
