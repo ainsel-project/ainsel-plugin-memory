@@ -17,6 +17,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -426,11 +427,27 @@ func (l Loop) reconcileOne(ctx context.Context, cred string, in setup.Install, a
 	var refusal string
 	skipped := false
 
+	// A later hub failure must not erase writes that already landed in this
+	// pass. Save their claims and what was corrected, but leave LastReconcile
+	// untouched: this pass did not complete.
+	savePartial := func() error {
+		if len(corrections) == 0 && refusal == "" {
+			return nil
+		}
+		notes := corrections
+		if refusal != "" {
+			notes = append([]string{refusal}, corrections...)
+		}
+		in.Drift = setup.JoinDrift(notes)
+		return l.Store.Save(ctx, in)
+	}
+
 	if !setup.Contains(img.MCPServers, setup.MCPServerName) {
 		merged := setup.Union(img.MCPServers, setup.MCPServerName)
 		if err := l.Hub.UpdateImage(ctx, cred, in.ImageID, &merged); err != nil {
 			return err
 		}
+		in.AddedMCPServer = true
 		corrections = append(corrections, "re-attached "+setup.MCPServerName)
 	}
 
@@ -445,6 +462,9 @@ func (l Loop) reconcileOne(ctx context.Context, cred string, in setup.Install, a
 	} else if !setup.HoldsGrant(agent.EnabledTools) {
 		if err := l.Hub.SetAgentTools(ctx, cred, agent.ID, setup.Union(agent.EnabledTools, setup.ToolGrant)); err != nil {
 			if !setup.IsRefusal(err) {
+				if saveErr := savePartial(); saveErr != nil {
+					return errors.Join(err, saveErr)
+				}
 				return err
 			}
 			refusalErr, refusal = err, setup.RefusalDrift(err)
@@ -476,6 +496,9 @@ func (l Loop) reconcileOne(ctx context.Context, cred string, in setup.Install, a
 				// A hub that is down, timing out, or broken is not a state of the
 				// wiring, and the row must not read as one. The log gets it; the row
 				// keeps what the last pass that could answer left on it.
+				if saveErr := savePartial(); saveErr != nil {
+					return errors.Join(err, saveErr)
+				}
 				return err
 			}
 			// A refusal is the state, and the row is the only place an operator sees it:
@@ -495,6 +518,9 @@ func (l Loop) reconcileOne(ctx context.Context, cred string, in setup.Install, a
 	// apply already handles when it matters.
 	if want := setup.WantedEnabled(img.Tools, setup.AgentTools); len(want) > 0 {
 		if err := l.Hub.SetImageTools(ctx, cred, in.ImageID, want); err != nil {
+			if saveErr := savePartial(); saveErr != nil {
+				return errors.Join(err, saveErr)
+			}
 			return err
 		}
 		corrections = append(corrections, "switched the memory tools back on")

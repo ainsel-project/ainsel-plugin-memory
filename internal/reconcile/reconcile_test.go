@@ -479,3 +479,43 @@ func TestOnceSkipsTheGrantOfAnAgentMissingFromTheList(t *testing.T) {
 		t.Errorf("tool writes = %+v, want none for an unseen agent", hub.ToolWrites)
 	}
 }
+
+// TestOnceKeepsTheMCPClaimWhenTheGrantWriteFails: the image write landed before
+// the agent grant failed with a non-refusal error. The row must still say that
+// this pass attached the MCP row, otherwise Remove cannot take it back later.
+func TestOnceKeepsTheMCPClaimWhenTheGrantWriteFails(t *testing.T) {
+	hub, store, loop := loopFixture(t, setup.ImageState{
+		ID:         "img-1",
+		MCPServers: []string{"someone-elses"},
+	}, []string{setup.SkillName})
+	hub.Agents[0].EnabledTools = nil
+	hub.SetToolsErr = setup.ServerErr()
+	ctx := context.Background()
+
+	row, err := store.Get(ctx, "a-1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	row.AddedMCPServer = false
+	row.AddedGrant = false
+	row.Drift = ""
+	if err := store.Save(ctx, row); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	_ = loop.Once(ctx)
+
+	row, err = store.Get(ctx, "a-1")
+	if err != nil {
+		t.Fatalf("Get after Once: %v", err)
+	}
+	if !row.AddedMCPServer {
+		t.Errorf("row = %+v, want the MCP claim persisted after the partial pass", row)
+	}
+	if row.AddedGrant {
+		t.Errorf("row = %+v, want no grant claim when its write failed", row)
+	}
+	if want := "re-attached " + setup.MCPServerName; !strings.Contains(row.Drift, want) {
+		t.Errorf("drift = %q, want it to contain %q", row.Drift, want)
+	}
+}
