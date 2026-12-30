@@ -50,6 +50,7 @@ const OPTIONS: SetupOptionsResponse = {
       imageId: 'img-1',
       addedMcpServer: true,
       addedSkill: true,
+      addedGrant: true,
       wiredAt: '2026-10-20T08:00:00Z',
       lastReconcile: '2026-10-21T09:00:00Z',
     },

@@ -96,7 +96,7 @@ func TestAutoWireWiresEveryEligibleUnwiredAgent(t *testing.T) {
 
 func TestAutoWireOffDoesNothingNew(t *testing.T) {
 	hub, store, _, loop := autoFixture(t, false,
-		setup.AgentState{ID: "a-1", Name: "A", ImageID: "img-1"},
+		setup.AgentState{ID: "a-1", Name: "A", ImageID: "img-1", EnabledTools: []string{setup.ToolGrant}},
 		setup.AgentState{ID: "a-2", Name: "B", ImageID: "img-2"},
 	)
 	if err := store.Save(context.Background(), setup.Install{
@@ -301,7 +301,7 @@ func (h *imageCountingHub) GetImage(ctx context.Context, cred, id string) (setup
 
 func TestAutoWireRecordsARowForAnAlreadyWiredAgent(t *testing.T) {
 	hub, store, _, loop := autoFixture(t, true,
-		setup.AgentState{ID: "a-1", Name: "A", ImageID: "img-1", Skills: []string{setup.SkillName}},
+		setup.AgentState{ID: "a-1", Name: "A", ImageID: "img-1", Skills: []string{setup.SkillName}, EnabledTools: []string{setup.ToolGrant}},
 	)
 	hub.Images["img-1"] = setup.ImageState{ID: "img-1", MCPServers: []string{setup.MCPServerName}}
 	ch := &imageCountingHub{FakeHub: hub, reads: map[string]int{}}

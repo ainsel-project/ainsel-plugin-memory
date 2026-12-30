@@ -434,6 +434,26 @@ func (l Loop) reconcileOne(ctx context.Context, cred string, in setup.Install, a
 		corrections = append(corrections, "re-attached "+setup.MCPServerName)
 	}
 
+	// The tool grant, on the agent and after the MCP row: the hub rejects a grant that
+	// names a server the agent does not have. Unlike the skill it is owed by every row,
+	// whoever made the wiring — a row whose agent may not call the tools is no wiring at
+	// all, and rows written before the grant existed are exactly the agents that lack it.
+	// The list sent is the pass's read plus ToolGrant: the hub replaces the whole list.
+	// An agent missing from the list is skipped for the same reason as the skill below.
+	if agent.ID == "" {
+		skipped = true
+	} else if !setup.HoldsGrant(agent.EnabledTools) {
+		if err := l.Hub.SetAgentTools(ctx, cred, agent.ID, setup.Union(agent.EnabledTools, setup.ToolGrant)); err != nil {
+			if !setup.IsRefusal(err) {
+				return err
+			}
+			refusalErr, refusal = err, setup.RefusalDrift(err)
+		} else {
+			in.AddedGrant = true
+			corrections = append(corrections, "granted "+setup.ToolGrant)
+		}
+	}
+
 	// The skill half, on the agent rather than the image. An agent absent from the
 	// pass's list is not a correction to attempt: the loop cannot say what it carries,
 	// and writing blind would be writing against a row it cannot verify. The row is kept
@@ -461,7 +481,9 @@ func (l Loop) reconcileOne(ctx context.Context, cred string, in setup.Install, a
 			// A refusal is the state, and the row is the only place an operator sees it:
 			// the alternative is a wiring that fails every pass in silence while the
 			// table shows a correction from before the grant moved to the agent.
-			refusalErr, refusal = err, setup.RefusalDrift(err)
+			if refusal == "" {
+				refusalErr, refusal = err, setup.RefusalDrift(err)
+			}
 		} else {
 			corrections = append(corrections, "re-granted the "+setup.SkillName+" skill")
 		}

@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func loopFixture(t *testing.T, img setup.ImageState, agentSkills []string) (*set
 		Images: map[string]setup.ImageState{"img-1": img},
 		Groups: []string{"g-1"},
 	}
-	hub.Agents = []setup.AgentState{{ID: "a-1", Name: "Alpha", ImageID: "img-1", GroupID: "g-1", Skills: agentSkills}}
+	hub.Agents = []setup.AgentState{{ID: "a-1", Name: "Alpha", ImageID: "img-1", GroupID: "g-1", Skills: agentSkills, EnabledTools: []string{"Read", setup.ToolGrant}}}
 	store, err := setup.OpenStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
@@ -407,5 +408,74 @@ func TestOnceClearsDriftOnACleanPass(t *testing.T) {
 	}
 	if len(hub.Writes) != 0 {
 		t.Errorf("writes = %v, want a clean pass to write nothing to the hub", hub.Writes)
+	}
+}
+
+// TestOnceGrantsTheMemoryToolsToAWiredAgent is the fix for rows written before the tool
+// grant existed: the image carries the server and the agent holds the skill, but its
+// enabledTools never named the plugin, so the runtime withheld every memory tool. One pass
+// adds ToolGrant to the list as read, claims it on the row, and says so.
+func TestOnceGrantsTheMemoryToolsToAWiredAgent(t *testing.T) {
+	hub, store, loop := loopFixture(t, setup.ImageState{
+		ID:         "img-1",
+		MCPServers: []string{setup.MCPServerName},
+	}, []string{setup.SkillName})
+	hub.Agents[0].EnabledTools = []string{"Read", "mcp__forgejo-mcp"}
+
+	if err := loop.Once(context.Background()); err != nil {
+		t.Fatalf("Once: %v", err)
+	}
+
+	if len(hub.ToolWrites) != 1 || !slices.Equal(hub.ToolWrites[0].EnabledTools, []string{"Read", "mcp__forgejo-mcp", setup.ToolGrant}) {
+		t.Fatalf("tool writes = %+v, want the read list plus %s", hub.ToolWrites, setup.ToolGrant)
+	}
+	row, _ := store.Get(context.Background(), "a-1")
+	if !row.AddedGrant {
+		t.Errorf("row = %+v, want the grant claimed", row)
+	}
+	if !strings.Contains(row.Drift, setup.ToolGrant) {
+		t.Errorf("drift = %q, want it to name the grant", row.Drift)
+	}
+
+	// The next pass finds the grant in place and writes nothing.
+	if err := loop.Once(context.Background()); err != nil {
+		t.Fatalf("second Once: %v", err)
+	}
+	if len(hub.ToolWrites) != 1 {
+		t.Errorf("tool writes = %+v, want none on the second pass", hub.ToolWrites)
+	}
+}
+
+// TestOnceRecordsARefusedToolGrant: a hub that refuses the grant leaves the refusal on
+// the row, where the operator sees it, and the row claims no grant.
+func TestOnceRecordsARefusedToolGrant(t *testing.T) {
+	hub, store, loop := loopFixture(t, setup.ImageState{
+		ID:         "img-1",
+		MCPServers: []string{setup.MCPServerName},
+	}, []string{setup.SkillName})
+	hub.Agents[0].EnabledTools = nil
+	hub.SetToolsErr = setup.ForbiddenErr()
+
+	_ = loop.Once(context.Background())
+
+	row, _ := store.Get(context.Background(), "a-1")
+	if row.AddedGrant || !setup.IsRefusalDrift(row.Drift) {
+		t.Errorf("row = %+v, want the refusal recorded and no grant claimed", row)
+	}
+}
+
+// TestOnceSkipsTheGrantOfAnAgentMissingFromTheList: the pass cannot say what an agent it
+// did not see carries, so it writes no grant for it.
+func TestOnceSkipsTheGrantOfAnAgentMissingFromTheList(t *testing.T) {
+	hub, _, loop := loopFixture(t, setup.ImageState{
+		ID:         "img-1",
+		MCPServers: []string{setup.MCPServerName},
+	}, []string{setup.SkillName})
+	hub.Agents = nil
+
+	_ = loop.Once(context.Background())
+
+	if len(hub.ToolWrites) != 0 {
+		t.Errorf("tool writes = %+v, want none for an unseen agent", hub.ToolWrites)
 	}
 }

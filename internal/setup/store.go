@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS installs (
 	image_id       TEXT    NOT NULL,
 	added_mcp      INTEGER NOT NULL,
 	added_skill    INTEGER NOT NULL,
+	added_grant    INTEGER NOT NULL DEFAULT 0,
 	wired_at       INTEGER NOT NULL,
 	last_reconcile INTEGER,
 	drift          TEXT    NOT NULL
@@ -65,7 +66,42 @@ func OpenStore(dir string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("setup: cannot create schema in %q: %w", dir, err)
 	}
+	if err := addGrantColumn(context.Background(), db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("setup: cannot migrate schema in %q: %w", dir, err)
+	}
 	return &Store{db: db}, nil
+}
+
+// addGrantColumn gives a table made before the tool grant existed its added_grant
+// column. CREATE TABLE IF NOT EXISTS leaves an older table as it was, so the column is
+// added here when it is missing; the default 0 is the truth for every older row — no
+// version before this one wrote a grant.
+func addGrantColumn(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info('installs')`)
+	if err != nil {
+		return err
+	}
+	has := false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		has = has || name == "added_grant"
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE installs ADD COLUMN added_grant INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 // Close releases the database handle.
@@ -89,19 +125,20 @@ func (s *Store) Save(ctx context.Context, in Install) error {
 		lastReconcile = in.LastReconcile.UTC().UnixNano()
 	}
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO installs (agent_id, agent_name, group_id, image_id, added_mcp, added_skill, wired_at, last_reconcile, drift)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO installs (agent_id, agent_name, group_id, image_id, added_mcp, added_skill, added_grant, wired_at, last_reconcile, drift)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(agent_id) DO UPDATE SET
 	agent_name = excluded.agent_name,
 	group_id = excluded.group_id,
 	image_id = excluded.image_id,
 	added_mcp = excluded.added_mcp,
 	added_skill = excluded.added_skill,
+	added_grant = excluded.added_grant,
 	wired_at = excluded.wired_at,
 	last_reconcile = excluded.last_reconcile,
 	drift = excluded.drift`,
 		in.AgentID, in.AgentName, in.GroupID, in.ImageID,
-		boolInt(in.AddedMCPServer), boolInt(in.AddedSkill),
+		boolInt(in.AddedMCPServer), boolInt(in.AddedSkill), boolInt(in.AddedGrant),
 		in.WiredAt.UTC().UnixNano(), lastReconcile, in.Drift)
 	if err != nil {
 		return fmt.Errorf("setup: cannot save install for %s: %w", in.AgentID, err)
@@ -114,7 +151,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
 // asked.
 func (s *Store) Get(ctx context.Context, agentID string) (Install, error) {
 	row := s.db.QueryRowContext(ctx, `
-SELECT agent_id, agent_name, group_id, image_id, added_mcp, added_skill, wired_at, last_reconcile, drift
+SELECT agent_id, agent_name, group_id, image_id, added_mcp, added_skill, added_grant, wired_at, last_reconcile, drift
 FROM installs WHERE agent_id = ?`, agentID)
 	in, err := scanInstall(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -127,7 +164,7 @@ FROM installs WHERE agent_id = ?`, agentID)
 // best in, and stable across passes of the loop.
 func (s *Store) List(ctx context.Context) ([]Install, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT agent_id, agent_name, group_id, image_id, added_mcp, added_skill, wired_at, last_reconcile, drift
+SELECT agent_id, agent_name, group_id, image_id, added_mcp, added_skill, added_grant, wired_at, last_reconcile, drift
 FROM installs ORDER BY wired_at, agent_id`)
 	if err != nil {
 		return nil, fmt.Errorf("setup: cannot list installs: %w", err)
@@ -169,15 +206,16 @@ func scanInstall(row scanner) (Install, error) {
 		in            Install
 		addedMCP      int
 		addedSkill    int
+		addedGrant    int
 		wiredAt       int64
 		lastReconcile *int64
 	)
 	err := row.Scan(&in.AgentID, &in.AgentName, &in.GroupID, &in.ImageID,
-		&addedMCP, &addedSkill, &wiredAt, &lastReconcile, &in.Drift)
+		&addedMCP, &addedSkill, &addedGrant, &wiredAt, &lastReconcile, &in.Drift)
 	if err != nil {
 		return Install{}, fmt.Errorf("setup: cannot read install row: %w", err)
 	}
-	in.AddedMCPServer, in.AddedSkill = addedMCP != 0, addedSkill != 0
+	in.AddedMCPServer, in.AddedSkill, in.AddedGrant = addedMCP != 0, addedSkill != 0, addedGrant != 0
 	in.WiredAt = time.Unix(0, wiredAt).UTC()
 	if lastReconcile != nil {
 		t := time.Unix(0, *lastReconcile).UTC()

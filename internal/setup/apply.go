@@ -235,6 +235,7 @@ func applyAgent(ctx context.Context, hub Hub, store *Store, credential string, s
 	var (
 		newMCP     *[]string
 		addedMCP   bool
+		askedGrant bool
 		askedSkill bool
 	)
 	for _, op := range ops {
@@ -245,6 +246,8 @@ func applyAgent(ctx context.Context, hub Hub, store *Store, credential string, s
 				newMCP = &merged
 				addedMCP = true
 			}
+		case "grant":
+			askedGrant = true
 		case "skill":
 			askedSkill = true
 		}
@@ -280,38 +283,24 @@ func applyAgent(ctx context.Context, hub Hub, store *Store, credential string, s
 		}
 	}
 
-	// The grant itself, addressed by the agent's resource id — never its display name.
+	// The tool grant, after the image writes: the hub rejects an enabledTools entry that
+	// names an MCP server the agent does not have, so the row has to be on the image first.
+	// The list sent is the one the snapshot read plus ToolGrant; the hub replaces the
+	// list with the body, so nothing else in it may be dropped.
+	addedGrant := false
+	if askedGrant {
+		if err := hub.SetAgentTools(ctx, credential, agent.ID, Union(agent.EnabledTools, ToolGrant)); err != nil {
+			return recordFailedApply(ctx, store, agent, img.ID, addedMCP, false, err)
+		}
+		addedGrant = true
+	}
+
+	// The skill grant, addressed by the agent's resource id — never its display name.
 	// The hub's assignment is idempotent, so an agent that somehow already holds the
 	// skill is not a failure; the plan only asks when the read said it did not.
 	if askedSkill {
 		if err := hub.AssignSkill(ctx, credential, SkillName, agent.ID); err != nil {
-			// The image writes above did land. If this apply is the one that claimed the MCP
-			// server, the row has to say so before the error is returned: it is the only
-			// record of who put that row on the image, and without it no later remove could
-			// take the server back. It claims the server and no grant — a row that claimed the
-			// grant would be the lie this ordering exists to prevent. With nothing claimed, no
-			// row is written: a wiring that added no row of its own has nothing for a remove to
-			// undo, and the installs table is not the place to record an agent nothing was wired.
-			//
-			// A refusal is the exception worth a row of its own. The request error the route
-			// answers with is gone as soon as the page reloads; the row is what the operator
-			// still has when they come back, and Repair — the recovery path for a wiring whose
-			// grant never landed — is on the same page as the row.
-			refusal := RefusalDrift(err)
-			if addedMCP || refusal != "" {
-				existing, getErr := store.Get(ctx, agent.ID)
-				if getErr != nil {
-					return errors.Join(err, getErr)
-				}
-				// With nothing claimed and no row already there, a refusal still gets no row:
-				// the rule above stands, and the route's error is the whole report.
-				if addedMCP || existing.AgentID != "" {
-					if recErr := recordInstall(ctx, store, agent, img.ID, addedMCP, false, &refusal); recErr != nil {
-						return errors.Join(err, recErr)
-					}
-				}
-			}
-			return err
+			return recordFailedApply(ctx, store, agent, img.ID, addedMCP, addedGrant, err)
 		}
 	}
 
@@ -319,7 +308,40 @@ func applyAgent(ctx context.Context, hub Hub, store *Store, credential string, s
 	// complaining about, this apply just re-read the agent and the image and wrote what
 	// was missing.
 	settled := ""
-	return recordInstall(ctx, store, agent, img.ID, addedMCP, askedSkill, &settled)
+	return recordInstall(ctx, store, agent, img.ID, addedMCP, addedGrant, askedSkill, &settled)
+}
+
+// recordFailedApply records what an apply that failed part-way did land, then returns the
+// failure. The image writes and possibly the tool grant landed. If this apply is the one
+// that claimed the MCP server or the grant, the row has to say so before the error is
+// returned: it is the only record of who put them there, and without it no later remove
+// could take them back. It claims no write that did not land — a row that claimed one
+// would be the lie this ordering exists to prevent. With nothing claimed, no row is
+// written: a wiring that added nothing of its own has nothing for a remove to undo, and
+// the installs table is not the place to record an agent nothing was wired.
+//
+// A refusal is the exception worth a row of its own. The request error the route answers
+// with is gone as soon as the page reloads; the row is what the operator still has when
+// they come back, and Repair — the recovery path for a wiring whose grant never landed —
+// is on the same page as the row.
+func recordFailedApply(ctx context.Context, store *Store, agent AgentState, imageID string, addedMCP, addedGrant bool, err error) error {
+	claimed := addedMCP || addedGrant
+	refusal := RefusalDrift(err)
+	if !claimed && refusal == "" {
+		return err
+	}
+	existing, getErr := store.Get(ctx, agent.ID)
+	if getErr != nil {
+		return errors.Join(err, getErr)
+	}
+	// With nothing claimed and no row already there, a refusal still gets no row: the
+	// rule above stands, and the route's error is the whole report.
+	if claimed || existing.AgentID != "" {
+		if recErr := recordInstall(ctx, store, agent, imageID, addedMCP, addedGrant, false, &refusal); recErr != nil {
+			return errors.Join(err, recErr)
+		}
+	}
+	return err
 }
 
 // WantedEnabled (the re-apply loop uses it too) returns the whole catalog with the given plugin tools switched
@@ -374,7 +396,7 @@ func isPluginTool(name string, names []string) bool {
 //
 // drift is what the row's Drift becomes, and nil leaves it as the row had it: a
 // refused apply names the refusal, a completed one says the wiring is settled.
-func recordInstall(ctx context.Context, store *Store, agent AgentState, imageID string, addedMCP, addedSkill bool, drift *string) error {
+func recordInstall(ctx context.Context, store *Store, agent AgentState, imageID string, addedMCP, addedGrant, addedSkill bool, drift *string) error {
 	existing, err := store.Get(ctx, agent.ID)
 	if err != nil {
 		return err
@@ -386,6 +408,7 @@ func recordInstall(ctx context.Context, store *Store, agent AgentState, imageID 
 		ImageID:        imageID,
 		AddedMCPServer: existing.AddedMCPServer || addedMCP,
 		AddedSkill:     existing.AddedSkill || addedSkill,
+		AddedGrant:     existing.AddedGrant || addedGrant,
 		WiredAt:        existing.WiredAt,
 		LastReconcile:  existing.LastReconcile,
 		Drift:          existing.Drift,
@@ -405,7 +428,7 @@ func recordInstall(ctx context.Context, store *Store, agent AgentState, imageID 
 // records that the agent is wired, so the loop keeps it, the auto-wire pass stops
 // re-planning it, and the console lists it where Exclude and Remove are offered.
 func RecordAlreadyWired(ctx context.Context, store *Store, agent AgentState) error {
-	return recordInstall(ctx, store, agent, agent.ImageID, false, false, nil)
+	return recordInstall(ctx, store, agent, agent.ImageID, false, false, false, nil)
 }
 
 // Remove takes back exactly what this plugin's row says it added, and deletes the row.
@@ -424,8 +447,9 @@ func RecordAlreadyWired(ctx context.Context, store *Store, agent AgentState) err
 // remaining dreaming binding's image counts as a claim on that image's MCP row: binds may
 // be nil only where no dream store exists.
 //
-// Tools are never disabled again: an enabled tool is harmless, and switching one off
-// could undo a hand-wiring or a second agent's setup.
+// Image tools are never disabled again: an enabled tool is harmless, and switching one off
+// could undo a hand-wiring or a second agent's setup. The agent's own tool grant is
+// different: it is this agent's alone, so a grant this wiring added is taken back.
 //
 // A grant that cannot be taken back because its agent or its skill row is gone (a 404) is
 // not a failure of the remove: there is nothing left to undo, and a remove that failed
@@ -455,6 +479,33 @@ func Remove(ctx context.Context, hub Hub, store *Store, binds *dream.Store, cred
 		}
 	}
 
+	var reverted []string
+
+	// The tool grant comes back before the MCP row: an enabledTools entry naming a server
+	// the agent no longer has is one the hub rejects on the agent's next edit. Only a grant
+	// this wiring added is taken back, and only the one entry — the rest of the list is
+	// sent back exactly as it was read.
+	if row.AddedGrant {
+		// A deleted agent answers 404 or, through the hub's API, 403; the gone rule settles
+		// which, so a remove of a deleted agent's row is not stranded on the read.
+		tools, err := hub.GetAgentTools(ctx, credential, row.AgentID)
+		if err != nil {
+			gone, goneErr := agentGoneAfter(ctx, hub, credential, row.AgentID, row.GroupID, err)
+			if !gone {
+				return nil, goneErr
+			}
+		}
+		switch {
+		case err != nil:
+			reverted = append(reverted, fmt.Sprintf("the %s grant on agent %s was already gone", ToolGrant, row.AgentID))
+		case Contains(tools, ToolGrant):
+			if err := hub.SetAgentTools(ctx, credential, row.AgentID, Without(tools, ToolGrant)); err != nil {
+				return nil, err
+			}
+			reverted = append(reverted, fmt.Sprintf("took %s from agent %s's enabled tools", ToolGrant, row.AgentID))
+		}
+	}
+
 	// The image is read for the MCP row only. A gone image means there is nothing to
 	// take back off it — but the skill lives on the agent now, and losing the image must
 	// not mean losing the memory of a grant still sitting on a live agent.
@@ -464,7 +515,6 @@ func Remove(ctx context.Context, hub Hub, store *Store, binds *dream.Store, cred
 		return nil, imgErr
 	}
 
-	var reverted []string
 	var newMCP *[]string
 	if !imageGone {
 		others, err := store.List(ctx)

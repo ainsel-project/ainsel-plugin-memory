@@ -34,6 +34,11 @@ type FakeHub struct {
 	// hub that will not let the plugin write the agent is the case they stand in for.
 	AssignErr   error
 	UnassignErr error
+	// SetToolsErr, when set, fails SetAgentTools; GetToolsErr fails GetAgentTools.
+	SetToolsErr error
+	GetToolsErr error
+	// ToolWrites records every SetAgentTools call as the agent id and the list it sent.
+	ToolWrites []ToolWrite
 
 	// RefreshTools, when set, is what RefreshImageTools answers with instead of the
 	// image's current catalog — the way a test shows a catalog the image read did
@@ -139,6 +144,12 @@ type UpdateBody struct {
 	ImageID    string
 	MCPServers []string
 	CarriesMCP bool
+}
+
+// ToolWrite is one SetAgentTools call as recorded.
+type ToolWrite struct {
+	AgentID      string
+	EnabledTools []string
 }
 
 // TriggerUpdateCall is one UpdateCronTrigger call as recorded.
@@ -358,6 +369,51 @@ func (f *FakeHub) AssignSkill(ctx context.Context, credential, skillID, agentID 
 		}
 	}
 	return nil
+}
+
+func (f *FakeHub) GetAgentTools(ctx context.Context, credential, agentID string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	if f.GetToolsErr != nil {
+		return nil, f.GetToolsErr
+	}
+	if f.goneAgents[agentID] {
+		return nil, ForbiddenErr()
+	}
+	for _, a := range f.Agents {
+		if a.ID == agentID {
+			return append([]string{}, a.EnabledTools...), nil
+		}
+	}
+	return nil, &notFoundError{agentID}
+}
+
+func (f *FakeHub) SetAgentTools(ctx context.Context, credential, agentID string, enabledTools []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Err != nil {
+		return f.Err
+	}
+	if f.SetToolsErr != nil {
+		return f.SetToolsErr
+	}
+	if f.goneAgents[agentID] {
+		return ForbiddenErr()
+	}
+	for i, a := range f.Agents {
+		if a.ID == agentID {
+			sent := append([]string{}, enabledTools...)
+			f.Agents[i].EnabledTools = sent
+			f.ToolWrites = append(f.ToolWrites, ToolWrite{AgentID: agentID, EnabledTools: sent})
+			f.Writes = append(f.Writes, "grant "+agentID)
+			f.WriteCreds = append(f.WriteCreds, "grant "+agentID+" "+credential)
+			return nil
+		}
+	}
+	return &notFoundError{agentID}
 }
 
 func (f *FakeHub) UnassignSkill(ctx context.Context, credential, skillID, agentID string) error {
