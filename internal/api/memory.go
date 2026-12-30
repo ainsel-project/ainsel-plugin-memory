@@ -177,9 +177,21 @@ func NewMemory(h hubapi.Hub, mem *mem0.Client, store *activity.Store, vis visibi
 					status: http.StatusInternalServerError, message: "activity log unavailable",
 				}
 			}
+			if mem == nil {
+				return nil, &answerError{
+					status: http.StatusServiceUnavailable, message: "mem0 is not configured",
+				}
+			}
+			counts, err := mem.MemoryCounts(ctx)
+			if err != nil {
+				log.Printf("api: mem0 entity counts unavailable: %v", err)
+				return nil, &answerError{
+					status: http.StatusBadGateway, message: "mem0 unreachable",
+				}
+			}
 			return summariesBody{
 				Since:  sinceOrZero(since),
-				Agents: summariesToViews(sums, namesByID(agents)),
+				Agents: memorySummariesToViews(summariesToViews(sums, namesByID(agents)), counts),
 			}, nil
 		})
 	})
@@ -275,12 +287,19 @@ func mergeRecallStats(ctx context.Context, store *activity.Store, agent string, 
 	}
 }
 
-// summariesBody is the overview: every agent the caller may read, with what the
-// activity log counted for it. Since echoes the window the counts cover, and is null
-// for an unbounded one, so a page can show what it actually asked about.
+// summariesBody is the overview: every agent the caller may read, with activity
+// counts and mem0's stored-memory counts. Since echoes the activity window and is
+// null for an unbounded one, so a page can show what it actually asked about.
 type summariesBody struct {
-	Since  *time.Time    `json:"since"`
-	Agents []summaryView `json:"agents"`
+	Since  *time.Time          `json:"since"`
+	Agents []memorySummaryView `json:"agents"`
+}
+
+// memorySummaryView adds the stored-memory count to the activity summary. The
+// count comes from mem0's aggregate /entities route, not from the activity log.
+type memorySummaryView struct {
+	summaryView
+	Memories int `json:"memories"`
 }
 
 // summaryView is one agent's counts. An agent with no rows is a row of zeros and a
@@ -307,6 +326,19 @@ func summariesToViews(sums []activity.AgentSummary, names map[string]string) []s
 		v := summaryViewOf(s)
 		v.Name = names[s.Agent]
 		out = append(out, v)
+	}
+	return out
+}
+
+// memorySummariesToViews attaches mem0's per-agent counts to the activity
+// summaries. Agents absent from the entity response have zero memories.
+func memorySummariesToViews(views []summaryView, counts map[string]int) []memorySummaryView {
+	out := make([]memorySummaryView, 0, len(views))
+	for _, view := range views {
+		out = append(out, memorySummaryView{
+			summaryView: view,
+			Memories:    counts[view.Agent],
+		})
 	}
 	return out
 }

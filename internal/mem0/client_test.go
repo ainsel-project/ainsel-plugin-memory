@@ -248,6 +248,41 @@ func TestList(t *testing.T) {
 	}
 }
 
+func TestMemoryCounts(t *testing.T) {
+	u, rec := mem0Stub(t, http.StatusOK, `[
+		{"id":"a-1","type":"user","total_memories":3},
+		{"id":"run-1","type":"run","total_memories":8},
+		{"id":"a-2","type":"user","total_memories":0}
+	]`)
+	c := New(u, "secret-key", nil)
+
+	got, err := c.MemoryCounts(context.Background())
+	if err != nil {
+		t.Fatalf("MemoryCounts: %v", err)
+	}
+	if len(got) != 2 || got["a-1"] != 3 || got["a-2"] != 0 {
+		t.Errorf("counts = %+v, want only a-1: 3 and a-2: 0", got)
+	}
+	if _, ok := got["run-1"]; ok {
+		t.Error("run entity included in user memory counts")
+	}
+	if rec.method != http.MethodGet || rec.path != "/entities" || len(rec.query) != 0 {
+		t.Errorf("request = %s %s?%v, want GET /entities with no query", rec.method, rec.path, rec.query)
+	}
+	if rec.auth != "Bearer secret-key" {
+		t.Errorf("Authorization = %q, want bearer key", rec.auth)
+	}
+}
+
+func TestMemoryCountsRejectsShapeDrift(t *testing.T) {
+	u, _ := mem0Stub(t, http.StatusOK, `{"results":[]}`)
+	c := New(u, "", nil)
+
+	if _, err := c.MemoryCounts(context.Background()); err == nil || !strings.Contains(err.Error(), "/entities") {
+		t.Errorf("MemoryCounts error = %v, want an /entities response error", err)
+	}
+}
+
 // TestListBareArray covers the other response shape on the same call, so both
 // shapes the self-hosted server is known to answer with are pinned on more than
 // one endpoint.

@@ -303,7 +303,7 @@ type SelectProps = {
   value: string;
   onChange: (next: string) => void;
   onFocus?: () => void;
-  options: readonly { value: string; label: string }[];
+  options: readonly { value: string; label: string; disabled?: boolean }[];
   emptyLabel?: string;
   size?: 'md' | 'sm';
   disabled?: boolean;
@@ -348,7 +348,11 @@ export function Select(props: SelectProps) {
     >
       {emptyLabel !== undefined ? <option value="">{emptyLabel}</option> : null}
       {options.map((option) => (
-        <option key={option.value} value={option.value}>
+        <option
+          key={option.value}
+          value={option.value}
+          disabled={option.disabled}
+        >
           {option.label}
         </option>
       ))}

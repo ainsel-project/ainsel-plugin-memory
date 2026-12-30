@@ -12,16 +12,16 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoriesPage } from './MemoriesPage';
 import { PluginContext, get, pluginContext } from './testing/sdk';
 import type {
-  AgentSummary,
+  SummaryAgent,
   Memory,
   MemoriesResponse,
   SummariesResponse,
 } from './api';
 
-// One agent with a history and one that has never touched memory: the page
-// names the second `no memory use` in the picker, and the contrast between the
-// two rows is what that marking is tested against.
-const AGENTS: AgentSummary[] = [
+// One agent with stored memories and one with activity but no stored memories:
+// the page names the second `no memory use`, proving the mark comes from mem0
+// rather than the activity counts.
+const AGENTS: SummaryAgent[] = [
   {
     agent: 'a-1',
     name: '',
@@ -29,8 +29,17 @@ const AGENTS: AgentSummary[] = [
     stores: 1,
     lists: 2,
     lastUsed: '2026-10-21T09:00:00Z',
+    memories: 2,
   },
-  { agent: 'a-2', name: '', searches: 0, stores: 0, lists: 0, lastUsed: null },
+  {
+    agent: 'a-2',
+    name: '',
+    searches: 1,
+    stores: 0,
+    lists: 0,
+    lastUsed: '2026-10-21T09:00:00Z',
+    memories: 0,
+  },
 ];
 
 const SUMMARIES: SummariesResponse = { since: null, agents: AGENTS };
@@ -122,7 +131,7 @@ describe('MemoriesPage', () => {
     expect(screen.queryByRole('option', { name: 'a-1' })).toBeNull();
   });
 
-  it("asks the console's client for /summaries and marks the agent that never used memory", async () => {
+  it("asks the console's client for /summaries and marks the agent without memories", async () => {
     stubApi({
       '/summaries': SUMMARIES,
       '/memories': { agent: 'a-1', memories: [] },
@@ -135,8 +144,8 @@ describe('MemoriesPage', () => {
     // the console's base and the plugin id, nothing here does.
     expect(get).toHaveBeenCalledWith('/summaries', { query: {} });
 
-    // The all-zero agent is marked where the operator reads the picker; the
-    // agent with counts is not, or the marking would say nothing.
+    // Activity alone does not clear the mark: a-2 has a search in the activity
+    // log but no memories in mem0. The agent with stored memories is unmarked.
     expect(screen.getByRole('option', { name: /^a-2/ }).textContent).toContain(
       'no memory use',
     );
@@ -418,6 +427,93 @@ describe('MemoriesPage', () => {
     expect(
       get.mock.calls.filter((call) => call[0] === '/memories').length,
     ).toBe(1);
+  });
+
+  it('stably puts agents with memories first and disables empty agents', async () => {
+    const empty = (agent: string): SummaryAgent => ({
+      ...AGENTS[1],
+      agent,
+      searches: 4,
+      stores: 2,
+      lists: 1,
+      lastUsed: '2026-10-21T09:00:00Z',
+      memories: 0,
+    });
+    const full = (agent: string): SummaryAgent => ({
+      ...AGENTS[0],
+      agent,
+      searches: 0,
+      stores: 0,
+      lists: 0,
+      lastUsed: null,
+      memories: 1,
+    });
+    stubApi({
+      '/summaries': {
+        since: null,
+        agents: [
+          empty('empty-1'),
+          full('full-1'),
+          empty('empty-2'),
+          full('full-2'),
+        ],
+      },
+    });
+
+    renderPage();
+    await screen.findByRole('option', { name: 'full-1' });
+
+    const select = screen.getByLabelText<HTMLSelectElement>('Agent');
+    const values = Array.from(select.options)
+      .filter((option) => option.value !== '')
+      .map((option) => option.value);
+    expect(values).toEqual(['full-1', 'full-2', 'empty-1', 'empty-2']);
+
+    for (const value of ['full-1', 'full-2']) {
+      const option = screen.getByRole('option', {
+        name: value,
+      }) as HTMLOptionElement;
+      expect(option.disabled).toBe(false);
+      expect(option.textContent).not.toContain('no memory use');
+    }
+    for (const value of ['empty-1', 'empty-2']) {
+      const option = screen.getByRole('option', {
+        name: `${value} (no memory use)`,
+      }) as HTMLOptionElement;
+      expect(option.disabled).toBe(true);
+    }
+  });
+
+  it('keeps a selected agent selected when a refresh makes it empty', async () => {
+    let summaries: SummariesResponse = {
+      since: null,
+      agents: [{ ...AGENTS[0], memories: 1 }, AGENTS[1]],
+    };
+    get.mockImplementation((path: string) => {
+      if (path === '/summaries') return Promise.resolve(summaries);
+      if (path === '/memories') return Promise.resolve(memoriesBody);
+      return Promise.reject(new Error(`unexpected api.get("${path}")`));
+    });
+
+    renderPage();
+    await chooseAgent('a-1');
+    expect(await screen.findByText('Prefers pnpm workspaces')).toBeDefined();
+
+    summaries = {
+      since: null,
+      agents: [
+        { ...AGENTS[1], memories: 1 },
+        { ...AGENTS[0], memories: 0 },
+      ],
+    };
+    fireEvent.focus(screen.getByLabelText('Agent'));
+
+    const option = (await screen.findByRole('option', {
+      name: 'a-1 (no memory use)',
+    })) as HTMLOptionElement;
+    expect(option.disabled).toBe(true);
+    expect(screen.getByLabelText<HTMLSelectElement>('Agent').value).toBe('a-1');
+    expect(screen.getByText('Prefers pnpm workspaces')).toBeDefined();
   });
 
   it('keeps a selection a refresh still offers', async () => {

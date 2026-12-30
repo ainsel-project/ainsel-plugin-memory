@@ -124,10 +124,9 @@ type mem0Call struct {
 	body   map[string]any
 }
 
-// fakeMem0 is a mem0 server for a test to point the routes at. It answers in the
-// {"results": [...]} envelope a self-hosted mem0 answers a list with, and keeps every
-// request it was sent — which is how a test says "this caller may not have read that agent"
-// by counting requests rather than by trusting an empty answer.
+// fakeMem0 is a mem0 server for a test to point the routes at. It answers memory
+// lists in the {"results": [...]} envelope and entity aggregates as a bare array,
+// and keeps every request it was sent.
 type fakeMem0 struct {
 	srv *httptest.Server
 
@@ -136,10 +135,11 @@ type fakeMem0 struct {
 
 	status   int
 	memories []mem0.Memory
+	entities []mem0.Entity
 }
 
 func newFakeMem0(t *testing.T) *fakeMem0 {
-	f := &fakeMem0{status: http.StatusOK}
+	f := &fakeMem0{status: http.StatusOK, entities: []mem0.Entity{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		call := mem0Call{method: r.Method, path: r.URL.Path, query: r.URL.Query()}
@@ -147,7 +147,7 @@ func newFakeMem0(t *testing.T) *fakeMem0 {
 
 		f.mu.Lock()
 		f.calls = append(f.calls, call)
-		status, memories := f.status, f.memories
+		status, memories, entities := f.status, f.memories, f.entities
 		f.mu.Unlock()
 
 		if status != http.StatusOK {
@@ -155,6 +155,10 @@ func newFakeMem0(t *testing.T) *fakeMem0 {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/entities" {
+			_ = json.NewEncoder(w).Encode(entities)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": memories})
 	}))
 	t.Cleanup(f.srv.Close)
@@ -166,6 +170,12 @@ func (f *fakeMem0) answer(status int, memories []mem0.Memory) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.status, f.memories = status, memories
+}
+
+func (f *fakeMem0) answerEntities(entities []mem0.Entity) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.entities = entities
 }
 
 func (f *fakeMem0) client() *mem0.Client {
@@ -204,6 +214,7 @@ type summariesAnswer struct {
 		Stores   int        `json:"stores"`
 		Lists    int        `json:"lists"`
 		LastUsed *time.Time `json:"lastUsed"`
+		Memories int        `json:"memories"`
 	} `json:"agents"`
 }
 
@@ -526,7 +537,9 @@ func TestSummariesNamesEveryReadableAgent(t *testing.T) {
 	seed(t, log, activity.Entry{Agent: "a-hidden", Tool: "add_memory", OK: true, At: time.Now().Add(-time.Minute)})
 
 	hubf := &hubapi.Fake{Agents: []hubapi.Agent{{ID: "a-refiner"}, {ID: "a-quiet"}, {ID: "a-hidden"}}}
-	h := newAPI(t, hubf, nil, log, visibility.AllowList{Agents: []string{"a-refiner", "a-quiet"}})
+	mem0Srv := newFakeMem0(t)
+	mem0Srv.answerEntities([]mem0.Entity{{ID: "a-refiner", Type: "user", TotalMemories: 5}})
+	h := newAPI(t, hubf, mem0Srv.client(), log, visibility.AllowList{Agents: []string{"a-refiner", "a-quiet"}})
 
 	rec := get(t, h, "/api/summaries")
 	if rec.Code != http.StatusOK {
@@ -550,6 +563,9 @@ func TestSummariesNamesEveryReadableAgent(t *testing.T) {
 	if got := answer.Agents[0]; got.Searches != 2 || got.Stores != 1 || got.Lists != 0 {
 		t.Errorf("a-refiner counts are %+v, want 2 searches, 1 store, 0 lists", got)
 	}
+	if answer.Agents[0].Memories != 5 {
+		t.Errorf("a-refiner memories = %d, want 5 from mem0", answer.Agents[0].Memories)
+	}
 	if answer.Agents[0].LastUsed == nil {
 		t.Error("a-refiner lastUsed is null, want its most recent call")
 	}
@@ -557,6 +573,9 @@ func TestSummariesNamesEveryReadableAgent(t *testing.T) {
 	// must be able to tell apart from a call it did not count.
 	if quiet := answer.Agents[1]; quiet.Searches != 0 || quiet.LastUsed != nil {
 		t.Errorf("a-quiet is %+v, want zeros and a null lastUsed", quiet)
+	}
+	if answer.Agents[1].Memories != 0 {
+		t.Errorf("a-quiet memories = %d, want 0 when absent from mem0 entities", answer.Agents[1].Memories)
 	}
 
 	// The hub was asked as the caller, and the whole list was asked about — the invisible
@@ -573,7 +592,7 @@ func TestSummariesNamesEveryReadableAgent(t *testing.T) {
 func TestSummariesLabelsAgentsWithTheirDisplayNames(t *testing.T) {
 	log := openLog(t)
 	hubf := &hubapi.Fake{Agents: []hubapi.Agent{{ID: "a-5950e4c3", Name: "apps-refiner"}, {ID: "a-9f21b0aa"}}}
-	h := newAPI(t, hubf, nil, log, visibility.AllowList{Agents: []string{"a-5950e4c3", "a-9f21b0aa"}})
+	h := newAPI(t, hubf, newFakeMem0(t).client(), log, visibility.AllowList{Agents: []string{"a-5950e4c3", "a-9f21b0aa"}})
 
 	rec := get(t, h, "/api/summaries")
 	if rec.Code != http.StatusOK {
@@ -610,7 +629,7 @@ func TestSummariesIgnoresAnAgentTheHubNoLongerLists(t *testing.T) {
 
 	// Granted to the caller, so it is the hub's list and not the checker that cuts it.
 	hubf := &hubapi.Fake{Agents: []hubapi.Agent{{ID: "a-refiner"}}}
-	h := newAPI(t, hubf, nil, log, visibility.AllowList{Agents: []string{"a-refiner", "gone"}})
+	h := newAPI(t, hubf, newFakeMem0(t).client(), log, visibility.AllowList{Agents: []string{"a-refiner", "gone"}})
 
 	rec := get(t, h, "/api/summaries")
 	if rec.Code != http.StatusOK {
@@ -624,14 +643,14 @@ func TestSummariesIgnoresAnAgentTheHubNoLongerLists(t *testing.T) {
 	}
 }
 
-// TestSummariesSinceWindow bounds the counts: a call outside the window is not counted, and
-// an agent whose only call is outside it has never used memory as far as this answer says.
+// TestSummariesSinceWindow bounds the activity counts: a call outside the window is
+// not counted, and an agent whose only call is outside it has no activity in the answer.
 func TestSummariesSinceWindow(t *testing.T) {
 	log := openLog(t)
 	seed(t, log, activity.Entry{Agent: "a-refiner", Tool: "search_memories", OK: true, At: time.Now().Add(-24 * time.Hour)})
 	seed(t, log, activity.Entry{Agent: "a-quiet", Tool: "add_memory", OK: true, At: time.Now().Add(-10 * 24 * time.Hour)})
 
-	h := newAPI(t, visibleHub("a-refiner", "a-quiet"), nil, log,
+	h := newAPI(t, visibleHub("a-refiner", "a-quiet"), newFakeMem0(t).client(), log,
 		visibility.AllowList{Agents: []string{"a-refiner", "a-quiet"}})
 
 	rec := get(t, h, "/api/summaries?since=7d")
@@ -654,6 +673,55 @@ func TestSummariesSinceWindow(t *testing.T) {
 	if answer.Since.After(time.Now().Add(-6 * 24 * time.Hour)) {
 		t.Errorf("since is %s, want about a week back", answer.Since.Format(time.RFC3339))
 	}
+}
+
+// TestSummariesMemoryCountsComeFromEntities separates stored memories from
+// activity: an agent entity row is not a user memory count, and an agent with
+// activity but no user entity has zero memories.
+func TestSummariesMemoryCountsComeFromEntities(t *testing.T) {
+	log := openLog(t)
+	seed(t, log, activity.Entry{Agent: "a-active", Tool: "add_memory", OK: true, At: time.Now()})
+	hubf := &hubapi.Fake{Agents: []hubapi.Agent{{ID: "a-active"}, {ID: "a-stored"}}}
+	mem0Srv := newFakeMem0(t)
+	mem0Srv.answerEntities([]mem0.Entity{
+		{ID: "a-stored", Type: "user", TotalMemories: 4},
+		{ID: "a-active", Type: "agent", TotalMemories: 99},
+	})
+	h := newAPI(t, hubf, mem0Srv.client(), log, visibility.AllowList{Agents: []string{"a-active", "a-stored"}})
+
+	rec := get(t, h, "/api/summaries")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	var answer summariesAnswer
+	decode(t, rec, &answer)
+	if len(answer.Agents) != 2 || answer.Agents[0].Memories != 0 || answer.Agents[1].Memories != 4 {
+		t.Errorf("agents are %+v, want zero for a-active and four for a-stored", answer.Agents)
+	}
+	calls := mem0Srv.requests()
+	if len(calls) != 1 || calls[0].method != http.MethodGet || calls[0].path != "/entities" {
+		t.Errorf("mem0 calls are %+v, want one GET /entities and no memory list", calls)
+	}
+}
+
+// TestSummariesMem0CountFailure surfaces an unknown count instead of quietly
+// disabling every agent as though mem0 held nothing.
+func TestSummariesMem0CountFailure(t *testing.T) {
+	mem0Srv := newFakeMem0(t)
+	mem0Srv.answer(http.StatusBadGateway, nil)
+	h := newAPI(t, visibleHub("a-refiner"), mem0Srv.client(), openLog(t), visibility.AllowList{Agents: []string{"a-refiner"}})
+
+	rec := get(t, h, "/api/summaries")
+	wantError(t, rec, http.StatusBadGateway, "mem0 unreachable")
+}
+
+// TestSummariesWithoutMem0 distinguishes an unconfigured count source from an
+// agent that genuinely has no memories.
+func TestSummariesWithoutMem0(t *testing.T) {
+	h := newAPI(t, visibleHub("a-refiner"), nil, openLog(t), visibility.AllowList{Agents: []string{"a-refiner"}})
+
+	rec := get(t, h, "/api/summaries")
+	wantError(t, rec, http.StatusServiceUnavailable, "mem0 is not configured")
 }
 
 // TestSummariesRefusesAMomentItCannotRead: a window the route cannot parse is refused, not
