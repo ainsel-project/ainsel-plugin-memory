@@ -557,3 +557,59 @@ func TestGetAgentLLMReadsProviderModelAndURL(t *testing.T) {
 		t.Fatalf("err = %v, want the 403", err)
 	}
 }
+
+func TestListAgentsDecodesEnabledTools(t *testing.T) {
+	h, _ := dreamerHub(t, 200, `{"items":[{"id":"a","name":"A","enabledTools":["Read","mcp__plugin-memory"]}],"total":1}`)
+	got, _, err := h.ListAgentsComplete(context.Background(), "c")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if want := []string{"Read", ToolGrant}; fmt.Sprint(got[0].EnabledTools) != fmt.Sprint(want) {
+		t.Fatalf("enabledTools = %v, want %v", got[0].EnabledTools, want)
+	}
+}
+
+// TestSetAgentToolsSendsOnlyTheGrant: the write is a PUT on the agent carrying
+// enabledTools and nothing else, so the hub keeps every other field; an empty list is
+// sent as [] (a grant of nothing), never null (which the hub reads as "keep").
+func TestSetAgentToolsSendsOnlyTheGrant(t *testing.T) {
+	h, seen := dreamerHub(t, 200, `{}`)
+	if err := h.SetAgentTools(context.Background(), "c", "a-1", []string{"Read", ToolGrant}); err != nil {
+		t.Fatal(err)
+	}
+	r := (*seen)[0]
+	if r.method != "PUT" || r.path != "/api/v1/agents/a-1" {
+		t.Fatalf("request = %s %s", r.method, r.path)
+	}
+	if r.raw != `{"enabledTools":["Read","mcp__plugin-memory"]}` {
+		t.Fatalf("body = %s", r.raw)
+	}
+
+	h, seen = dreamerHub(t, 200, `{}`)
+	if err := h.SetAgentTools(context.Background(), "c", "a-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := (*seen)[0]; r.raw != `{"enabledTools":[]}` {
+		t.Fatalf("body = %s, want an empty list", r.raw)
+	}
+
+	h, _ = dreamerHub(t, 400, `{"error":"enabledTools not in image"}`)
+	if err := h.SetAgentTools(context.Background(), "c", "a-1", []string{ToolGrant}); err == nil {
+		t.Fatal("a 400 must surface")
+	}
+}
+
+func TestGetAgentTools(t *testing.T) {
+	h, seen := dreamerHub(t, 200, `{"id":"a-1","enabledTools":["Read","mcp__plugin-memory"]}`)
+	got, err := h.GetAgentTools(context.Background(), "c", "a-1")
+	if err != nil || fmt.Sprint(got) != fmt.Sprint([]string{"Read", ToolGrant}) {
+		t.Fatalf("got=%v err=%v", got, err)
+	}
+	if r := (*seen)[0]; r.method != "GET" || r.path != "/api/v1/agents/a-1" {
+		t.Fatalf("request = %s %s", r.method, r.path)
+	}
+	h, _ = dreamerHub(t, 404, ``)
+	if _, err := h.GetAgentTools(context.Background(), "c", "a-1"); !IsNotFound(err) {
+		t.Fatalf("404 must read as not found: %v", err)
+	}
+}

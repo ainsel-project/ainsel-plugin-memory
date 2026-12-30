@@ -31,7 +31,7 @@ func dreamFixture(t *testing.T) (*setup.FakeHub, *dream.Store, Loop) {
 	hub := &setup.FakeHub{
 		Groups: []string{"g-1"},
 		Agents: []setup.AgentState{
-			{ID: "t-1", Name: "Target", GroupID: "g-1", ImageID: "img-1"},
+			{ID: "t-1", Name: "Target", GroupID: "g-1", ImageID: "img-1", EnabledTools: []string{setup.ToolGrant}},
 			{ID: "d-1", Name: "Dreamer", GroupID: "g-1", ImageID: "img-1", Skills: []string{setup.DreamSkillName}, ManagedBy: setup.ManagedBy},
 		},
 		Images:    map[string]setup.ImageState{"img-1": {ID: "img-1", MCPServers: []string{setup.MCPServerName}}},

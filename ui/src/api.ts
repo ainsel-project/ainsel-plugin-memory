@@ -222,6 +222,7 @@ export interface SetupInstall {
   imageId: string;
   addedMcpServer: boolean;
   addedSkill: boolean;
+  addedGrant: boolean;
   wiredAt: string;
   lastReconcile?: string;
   drift?: string;
@@ -236,9 +237,10 @@ export interface SetupOptionsResponse {
   installs: SetupInstall[];
 }
 
-// SetupOp is one change the plan would make (setup.Op). Kind is "mcpServer" or
-// "skill" — the MCP row is attached to the agent's image, the skill is granted to
-// the agent itself (the hub moved skill grants off images at 530070a). Name is the
+// SetupOp is one change the plan would make (setup.Op). Kind is "mcpServer", "tool",
+// "grant" or "skill" — the MCP row is attached to the agent's image; the grant
+// (mcp__plugin-memory in the agent's enabledTools) and the skill go to the agent itself
+// (the hub moved skill grants off images at 530070a). Name is the
 // row being attached; Detail is the sentence for the preview.
 export interface SetupOp {
   agentId: string;

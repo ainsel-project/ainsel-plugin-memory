@@ -233,8 +233,8 @@ func TestSetupPlanWritesNothing(t *testing.T) {
 	}
 	var res setup.Result
 	decode(t, rec, &res)
-	if len(res.Ops) != 2 || !res.Allowed() {
-		t.Fatalf("plan = %+v, want two ops and no blocking", res)
+	if len(res.Ops) != 3 || !res.Allowed() {
+		t.Fatalf("plan = %+v, want three ops and no blocking", res)
 	}
 	if len(hub.Writes) != 0 {
 		t.Errorf("the preview wrote %v, want nothing", hub.Writes)
@@ -286,8 +286,8 @@ func TestSetupAdminWithNoGroupRoleCanPlanAndApply(t *testing.T) {
 	}
 	var res setup.Result
 	decode(t, rec, &res)
-	if !res.Allowed() || len(res.Ops) != 2 {
-		t.Fatalf("plan = %+v, want two ops and no blocking", res)
+	if !res.Allowed() || len(res.Ops) != 3 {
+		t.Fatalf("plan = %+v, want three ops and no blocking", res)
 	}
 
 	rec = setupPost(t, h, "/api/setup/apply", `{"agentIds":["a-1"]}`, callerToken, adminNoGroupsContext)
@@ -318,7 +318,7 @@ func TestSetupApplyThenPlanIsEmpty(t *testing.T) {
 		Outcomes []setup.Outcome `json:"outcomes"`
 	}
 	decode(t, rec, &applied)
-	if len(applied.Ops) != 2 || len(applied.Outcomes) != 1 || applied.Outcomes[0].Error != "" {
+	if len(applied.Ops) != 3 || len(applied.Outcomes) != 1 || applied.Outcomes[0].Error != "" {
 		t.Fatalf("apply = %+v", applied)
 	}
 	if row, _ := store.Get(t.Context(), "a-1"); row.AgentID == "" {
@@ -431,8 +431,8 @@ func TestSetupRemoveTakesBackTheWiring(t *testing.T) {
 		Reverted []string `json:"reverted"`
 	}
 	decode(t, rec, &body)
-	if !body.Removed || len(body.Reverted) != 2 {
-		t.Errorf("remove = %+v, want both rows reverted", body)
+	if !body.Removed || len(body.Reverted) != 3 {
+		t.Errorf("remove = %+v, want all three rows reverted", body)
 	}
 	if row, _ := store.Get(ctx, "a-1"); row.AgentID != "" {
 		t.Error("the row survived the remove")

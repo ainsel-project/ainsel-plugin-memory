@@ -43,12 +43,12 @@ func hasKind(ops []Op, kind string) bool {
 	return false
 }
 
-// TestPlanFreshAgentNamesBothRows is the whole point of the preview: an agent whose
-// image carries neither of the manifest's rows and which holds no skill of the plugin's
-// gets exactly two ops — the MCP server on the image, the skill on the agent — and
-// nothing else. The three tools are not among them: a catalog that does not list them is
+// TestPlanFreshAgentNamesAllThreeRows is the whole point of the preview: an agent whose
+// image carries neither of the manifest's rows, whose tool grant does not name the
+// plugin, and which holds no skill of the plugin's gets exactly three ops — the MCP
+// server on the image, the tool grant and the skill on the agent — and nothing else. The three tools are not among them: a catalog that does not list them is
 // not a problem to fix.
-func TestPlanFreshAgentNamesBothRows(t *testing.T) {
+func TestPlanFreshAgentNamesAllThreeRows(t *testing.T) {
 	in, snap := baseSnapshot()
 
 	res := Plan(in, snap)
@@ -56,8 +56,8 @@ func TestPlanFreshAgentNamesBothRows(t *testing.T) {
 	if !res.Allowed() {
 		t.Fatalf("verdict blocks a legal wiring: %v", res.Verdict.Blocking)
 	}
-	if len(res.Ops) != 2 || !hasKind(res.Ops, "mcpServer") || !hasKind(res.Ops, "skill") {
-		t.Errorf("ops = %v, want one mcpServer op and one skill op", kinds(res.Ops))
+	if len(res.Ops) != 3 || !hasKind(res.Ops, "mcpServer") || !hasKind(res.Ops, "grant") || !hasKind(res.Ops, "skill") {
+		t.Errorf("ops = %v, want one mcpServer, one grant and one skill op", kinds(res.Ops))
 	}
 	for _, op := range res.Ops {
 		if op.AgentID != "a-1" || op.AgentName != "Alpha" {
@@ -80,6 +80,7 @@ func TestPlanAlreadyWiredIsNoOps(t *testing.T) {
 	snap.Images["img-1"] = img
 	a := snap.Agents["a-1"]
 	a.Skills = []string{"some-skill", SkillName}
+	a.EnabledTools = []string{"Read", ToolGrant}
 	snap.Agents["a-1"] = a
 
 	res := Plan(in, snap)
@@ -98,6 +99,9 @@ func TestPlanPartialWiringAddsOnlyWhatIsMissing(t *testing.T) {
 	img := snap.Images["img-1"]
 	img.MCPServers = []string{MCPServerName}
 	snap.Images["img-1"] = img
+	a := snap.Agents["a-1"]
+	a.EnabledTools = []string{ToolGrant}
+	snap.Agents["a-1"] = a
 
 	res := Plan(in, snap)
 
@@ -129,6 +133,7 @@ func TestPlanTools(t *testing.T) {
 			img.Tools = tc.tools
 			a := snap.Agents["a-1"]
 			a.Skills = []string{SkillName}
+			a.EnabledTools = []string{ToolGrant}
 			snap.Agents["a-1"] = a
 			snap.Images["img-1"] = img
 
@@ -225,8 +230,8 @@ func TestPlanAdminWithNoGroupRoleIsAllowed(t *testing.T) {
 	if !res.Allowed() {
 		t.Fatalf("plan blocks an admin with no group role: %v", res.Verdict.Blocking)
 	}
-	if len(res.Ops) != 2 {
-		t.Errorf("ops = %v, want the two wiring ops", kinds(res.Ops))
+	if len(res.Ops) != 3 {
+		t.Errorf("ops = %v, want the three wiring ops", kinds(res.Ops))
 	}
 }
 
@@ -308,8 +313,8 @@ func TestPlanRepeatedAgentCountedOnce(t *testing.T) {
 
 	res := Plan(in, snap)
 
-	if len(res.Ops) != 2 {
-		t.Errorf("ops = %v, want the two ops once", kinds(res.Ops))
+	if len(res.Ops) != 3 {
+		t.Errorf("ops = %v, want the three ops once", kinds(res.Ops))
 	}
 }
 
@@ -326,5 +331,35 @@ func TestPlanOneBadAgentBlocksTheBatch(t *testing.T) {
 
 	if res.Allowed() {
 		t.Fatalf("res = %+v, want blocked", res)
+	}
+}
+
+// TestPlanGrant pins when the tool grant is planned. Since enabledTools is an explicit
+// allowlist, an agent whose grant names neither the server nor each memory tool cannot
+// call them, wired image or not; one that names them already needs nothing.
+func TestPlanGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tools []string
+		want  bool
+	}{
+		{"no grant at all", nil, true},
+		{"other tools only", []string{"Read", "mcp__forgejo-mcp"}, true},
+		{"server-level grant", []string{"Read", ToolGrant}, false},
+		{"every tool by name", []string{"mcp__plugin-memory__add_memory", "mcp__plugin-memory__search_memories", "mcp__plugin-memory__list_memories"}, false},
+		{"some tools by name", []string{"mcp__plugin-memory__add_memory"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, snap := baseSnapshot()
+			a := snap.Agents["a-1"]
+			a.EnabledTools = tc.tools
+			snap.Agents["a-1"] = a
+
+			res := Plan(in, snap)
+
+			if got := hasKind(res.Ops, "grant"); got != tc.want {
+				t.Errorf("ops = %v, grant planned = %t, want %t", kinds(res.Ops), got, tc.want)
+			}
+		})
 	}
 }

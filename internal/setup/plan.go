@@ -155,6 +155,16 @@ func Plan(in Input, snap Snapshot) Result {
 
 		res.Ops = append(res.Ops, planImage(agent, img)...)
 
+		// The tool grant is the agent's allowlist: without ToolGrant in it the runtime
+		// withholds every memory tool, however the image is wired.
+		if !HoldsGrant(agent.EnabledTools) {
+			res.Ops = append(res.Ops, Op{
+				AgentID: agent.ID, AgentName: agent.Name,
+				Kind: "grant", Name: ToolGrant,
+				Detail: fmt.Sprintf("Add %s to agent %s's enabled tools, so it may call the memory tools.", ToolGrant, agent.Name),
+			})
+		}
+
 		// The skill is the one grant that is not an image write: it goes to the agent
 		// this line is about, and to no other agent on the image.
 		if snap.SkillAvailable {

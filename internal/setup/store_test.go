@@ -2,6 +2,8 @@ package setup
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -142,4 +144,50 @@ func TestStoreSharesTheActivityFile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Save beside the activity log: %v", err)
 	}
+}
+
+// TestOpenStoreAddsTheGrantColumnToAnOlderTable: a table made before the tool grant
+// existed gets its added_grant column on open, its rows read as claiming no grant, and
+// the flag round-trips afterwards.
+func TestOpenStoreAddsTheGrantColumnToAnOlderTable(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "memory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE installs (
+	agent_id TEXT PRIMARY KEY, agent_name TEXT NOT NULL, group_id TEXT NOT NULL, image_id TEXT NOT NULL,
+	added_mcp INTEGER NOT NULL, added_skill INTEGER NOT NULL, wired_at INTEGER NOT NULL,
+	last_reconcile INTEGER, drift TEXT NOT NULL);
+INSERT INTO installs VALUES ('a-old', 'Old', 'g-1', 'img-1', 1, 1, 1, NULL, '');`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore on an older table: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := context.Background()
+
+	old, err := s.Get(ctx, "a-old")
+	if err != nil || old.AgentID != "a-old" || !old.AddedSkill || old.AddedGrant {
+		t.Fatalf("old row = %+v, %v; want it read with no grant claimed", old, err)
+	}
+	old.AddedGrant = true
+	if err := s.Save(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get(ctx, "a-old"); !got.AddedGrant {
+		t.Errorf("row = %+v, want the grant claim to round-trip", got)
+	}
+
+	// A second open finds the column already there.
+	_ = s.Close()
+	again, err := OpenStore(dir)
+	if err != nil {
+		t.Fatalf("second OpenStore: %v", err)
+	}
+	_ = again.Close()
 }

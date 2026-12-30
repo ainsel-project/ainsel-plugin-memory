@@ -91,6 +91,17 @@ type Hub interface {
 	// from. A 403 stays an error — that one is a refusal, not an absence.
 	UnassignSkill(ctx context.Context, credential, skillID, agentID string) error
 
+	// GetAgentTools reads one agent's tool grant: GET /api/v1/agents/{id}, decoding
+	// enabledTools. A missing agent comes back as a *hub.StatusError with code 404.
+	GetAgentTools(ctx context.Context, credential, agentID string) ([]string, error)
+
+	// SetAgentTools writes one agent's whole tool grant: PUT /api/v1/agents/{id} with
+	// enabledTools and nothing else. The hub replaces the list with the body, so callers
+	// pass the list they read with ToolGrant added or taken away — never a list made up
+	// from expectation. The hub checks each name against the agent's image catalog and
+	// effective MCP servers, which is why the image's MCP row has to land first.
+	SetAgentTools(ctx context.Context, credential, agentID string, enabledTools []string) error
+
 	// SkillExists asks whether the hub has the skill row at all: GET
 	// /api/v1/skills/{skillID}. A skill the hub does not have cannot be assigned —
 	// the assignment would 404 — so the plan asks this before it promises the write.
@@ -222,12 +233,13 @@ func (h *HTTPHub) ListAgentsComplete(ctx context.Context, credential string) ([]
 		}
 		var answer struct {
 			Items []struct {
-				ID        string   `json:"id"`
-				Name      string   `json:"name"`
-				GroupID   string   `json:"groupId"`
-				Skills    []string `json:"skills"`
-				ManagedBy string   `json:"managedBy"`
-				ImageRef  struct {
+				ID           string   `json:"id"`
+				Name         string   `json:"name"`
+				GroupID      string   `json:"groupId"`
+				Skills       []string `json:"skills"`
+				EnabledTools []string `json:"enabledTools"`
+				ManagedBy    string   `json:"managedBy"`
+				ImageRef     struct {
 					Name string `json:"name"`
 				} `json:"imageRef"`
 			} `json:"items"`
@@ -244,7 +256,7 @@ func (h *HTTPHub) ListAgentsComplete(ctx context.Context, credential string) ([]
 			all = append(all, AgentState{
 				ID: item.ID, Name: item.Name,
 				ImageID: item.ImageRef.Name, GroupID: item.GroupID,
-				Skills: item.Skills, ManagedBy: item.ManagedBy,
+				Skills: item.Skills, EnabledTools: item.EnabledTools, ManagedBy: item.ManagedBy,
 			})
 		}
 		if seen >= answer.Total {
@@ -354,6 +366,27 @@ func skillAssignmentPath(skillID, agentID string) string {
 func (h *HTTPHub) AssignSkill(ctx context.Context, credential, skillID, agentID string) error {
 	if err := h.client.PutJSON(ctx, credential, skillAssignmentPath(skillID, agentID), nil, nil); err != nil {
 		return fmt.Errorf("setup: cannot give the %s skill to agent %s: %w", skillID, agentID, err)
+	}
+	return nil
+}
+
+func agentPath(agentID string) string { return "/api/v1/agents/" + url.PathEscape(agentID) }
+
+func (h *HTTPHub) GetAgentTools(ctx context.Context, credential, agentID string) ([]string, error) {
+	var resp struct {
+		EnabledTools []string `json:"enabledTools"`
+	}
+	if err := h.client.GetJSON(ctx, credential, agentPath(agentID), nil, &resp); err != nil {
+		return nil, fmt.Errorf("setup: cannot read the tool grant of agent %s: %w", agentID, err)
+	}
+	return resp.EnabledTools, nil
+}
+
+func (h *HTTPHub) SetAgentTools(ctx context.Context, credential, agentID string, enabledTools []string) error {
+	// A nil list would marshal as null, which the hub reads as "keep the grant".
+	body := map[string][]string{"enabledTools": nonNil(enabledTools)}
+	if err := h.client.PutJSON(ctx, credential, agentPath(agentID), body, nil); err != nil {
+		return fmt.Errorf("setup: cannot set the tool grant of agent %s: %w", agentID, err)
 	}
 	return nil
 }

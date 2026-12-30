@@ -53,7 +53,7 @@ func TestApplyWritesFullListAndGrantsTheSkillOnTheAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if len(plan.Ops) != 2 || len(outcomes) != 1 || outcomes[0].Error != "" {
+	if len(plan.Ops) != 3 || len(outcomes) != 1 || outcomes[0].Error != "" {
 		t.Fatalf("plan = %+v, outcomes = %+v", plan, outcomes)
 	}
 
@@ -453,6 +453,7 @@ func TestApplyAssignmentRefusalIsTheAgentsError(t *testing.T) {
 // than recording an agent nothing was wired.
 func TestApplyRefusedGrantWithNothingClaimedWritesNoRow(t *testing.T) {
 	hub := fakeWith(ImageState{ID: "img-1", MCPServers: []string{MCPServerName}})
+	hub.Agents[0].EnabledTools = []string{ToolGrant}
 	hub.AssignErr = ForbiddenErr()
 	store := openStore(t)
 	ctx := context.Background()
@@ -710,5 +711,103 @@ func TestRejectedIsADefinitiveNoToAWrite(t *testing.T) {
 		if got := Rejected(c.err); got != c.want {
 			t.Errorf("Rejected(%v) = %v, want %v", c.err, got, c.want)
 		}
+	}
+}
+
+// TestApplyAddsTheToolGrantAfterTheImage is the fix for agents that were wired but could
+// not call one memory tool: the runtime withholds every tool enabledTools does not name.
+// The grant goes out as the list the agent had plus ToolGrant — the hub replaces the
+// list, so nothing already granted may drop — after the image write (the hub rejects a
+// grant for a server the agent does not have), and the row claims it.
+func TestApplyAddsTheToolGrantAfterTheImage(t *testing.T) {
+	hub := fakeWith(ImageState{ID: "img-1"})
+	hub.Agents[0].EnabledTools = []string{"Read", "mcp__forgejo-mcp"}
+	store := openStore(t)
+	ctx := context.Background()
+
+	if _, outcomes, err := Apply(ctx, hub, store, "tok", Input{AgentIDs: []string{"a-1"}}, callerGroups(), false); err != nil || outcomes[0].Error != "" {
+		t.Fatalf("Apply: %v, outcomes = %+v", err, outcomes)
+	}
+	want := []ToolWrite{{AgentID: "a-1", EnabledTools: []string{"Read", "mcp__forgejo-mcp", ToolGrant}}}
+	if !slices.EqualFunc(hub.ToolWrites, want, func(a, b ToolWrite) bool {
+		return a.AgentID == b.AgentID && slices.Equal(a.EnabledTools, b.EnabledTools)
+	}) {
+		t.Errorf("tool writes = %+v, want %+v", hub.ToolWrites, want)
+	}
+	if i, j := slices.Index(hub.Writes, "update img-1"), slices.Index(hub.Writes, "grant a-1"); i < 0 || j < i {
+		t.Errorf("writes = %v, want the image update before the grant", hub.Writes)
+	}
+	row, _ := store.Get(ctx, "a-1")
+	if !row.AddedGrant {
+		t.Errorf("row = %+v, want it to claim the grant", row)
+	}
+}
+
+// TestApplyRefusedToolGrantKeepsTheImageClaim: the image row landed, the grant was
+// refused. The row claims the server and not the grant, and the skill is not attempted.
+func TestApplyRefusedToolGrantKeepsTheImageClaim(t *testing.T) {
+	hub := fakeWith(ImageState{ID: "img-1"})
+	hub.SetToolsErr = ForbiddenErr()
+	store := openStore(t)
+	ctx := context.Background()
+
+	_, outcomes, err := Apply(ctx, hub, store, "tok", Input{AgentIDs: []string{"a-1"}}, callerGroups(), false)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if len(outcomes) != 1 || !strings.Contains(outcomes[0].Error, "403") {
+		t.Fatalf("outcomes = %+v, want the refused grant as the agent's error", outcomes)
+	}
+	row, _ := store.Get(ctx, "a-1")
+	if !row.AddedMCPServer || row.AddedGrant || row.AddedSkill {
+		t.Errorf("row = %+v, want only the MCP server claimed", row)
+	}
+	if len(hub.Assignments) != 0 {
+		t.Errorf("assignments = %v, want none after a refused grant", hub.Assignments)
+	}
+}
+
+// TestRemoveTakesBackOnlyTheGrantItAdded: Remove drops ToolGrant and nothing else from
+// the agent's list when the row claims it, and leaves a grant someone else set alone.
+func TestRemoveTakesBackOnlyTheGrantItAdded(t *testing.T) {
+	for _, claimed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("claimed=%t", claimed), func(t *testing.T) {
+			hub := fakeWith(ImageState{ID: "img-1", MCPServers: []string{MCPServerName}})
+			hub.Agents[0].EnabledTools = []string{"Read", ToolGrant}
+			store := openStore(t)
+			ctx := context.Background()
+			if err := store.Save(ctx, Install{AgentID: "a-1", AgentName: "Alpha", GroupID: "g-1", ImageID: "img-1", AddedGrant: claimed, WiredAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := Remove(ctx, hub, store, nil, "tok", "a-1"); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			want := []string{"Read", ToolGrant}
+			if claimed {
+				want = []string{"Read"}
+			}
+			if got := hub.Agents[0].EnabledTools; !slices.Equal(got, want) {
+				t.Errorf("enabledTools = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestRemoveGrantOfAGoneAgentIsNotAFailure: an agent deleted out from under its row
+// answers 404 to the grant read; the remove still clears the row.
+func TestRemoveGrantOfAGoneAgentIsNotAFailure(t *testing.T) {
+	hub := fakeWith(ImageState{ID: "img-1", MCPServers: []string{MCPServerName}})
+	hub.Agents = nil
+	store := openStore(t)
+	ctx := context.Background()
+	if err := store.Save(ctx, Install{AgentID: "a-1", AgentName: "Alpha", GroupID: "g-1", ImageID: "img-1", AddedGrant: true, WiredAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Remove(ctx, hub, store, nil, "tok", "a-1"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if row, _ := store.Get(ctx, "a-1"); row.AgentID != "" {
+		t.Errorf("row = %+v, want it deleted", row)
 	}
 }

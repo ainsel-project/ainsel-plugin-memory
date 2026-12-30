@@ -1,6 +1,7 @@
 // Package setup wires an agent to this plugin: the plugin-memory MCP server row and
 // the three agent tools when the image's own catalog lists them — both written onto the
-// agent's image — and the memory-usage skill, which is granted to the agent itself.
+// agent's image — and the tool grant (ToolGrant in the agent's enabledTools) and the
+// memory-usage skill, which go to the agent itself.
 //
 // The manifest makes those rows exist; nothing attaches them to an agent. Until this
 // package existed that was a hand-edit in AInsel's UI, and a hand-edit is a setup that
@@ -38,7 +39,29 @@ const (
 	// skill id an agent's skills list carries — is "memory-usage". It is the id the
 	// assignment route addresses, so no name-to-id lookup is needed to grant it.
 	SkillName = "memory-usage"
+
+	// ToolGrant is the agent's tool grant for this plugin's MCP server: the one
+	// enabledTools entry that grants every tool the server has, present and future.
+	// Since the hub made enabledTools an explicit allowlist (ainsel #368), the runtime
+	// withholds every tool the agent's grant does not name, so an agent whose image
+	// carries the MCP server but whose grant lacks this entry cannot call one memory
+	// tool. The grant is an agent fact, like the skill.
+	ToolGrant = "mcp__" + MCPServerName
 )
+
+// HoldsGrant reports whether an agent's enabledTools already lets it call the memory
+// tools: the server-level ToolGrant, or each of AgentTools by its full name.
+func HoldsGrant(enabledTools []string) bool {
+	if Contains(enabledTools, ToolGrant) {
+		return true
+	}
+	for _, name := range AgentTools {
+		if !Contains(enabledTools, toolCatalogPrefix()+name) {
+			return false
+		}
+	}
+	return true
+}
 
 // AgentTools are the three tools the plugin exposes to agents. They arrive through
 // the MCP server row and need no enabling of their own; an image that lists them in
@@ -74,6 +97,10 @@ type AgentState struct {
 	// Skills are the skill ids the agent holds — the same ids the assignment route
 	// addresses, SkillName among them once this plugin has granted its skill.
 	Skills []string `json:"skills"`
+
+	// EnabledTools is the agent's tool grant as the hub holds it — the full list, since
+	// the hub replaces the list with whatever an update sends.
+	EnabledTools []string `json:"enabledTools,omitempty"`
 
 	// ManagedBy is the plugin stamp ("plugin-forgejo", ...) of whoever created the
 	// agent, empty for one a human made in the console.
@@ -120,6 +147,9 @@ type Install struct {
 	// the only memory of who added what.
 	AddedMCPServer bool `json:"addedMcpServer"`
 	AddedSkill     bool `json:"addedSkill"`
+	// AddedGrant says this wiring put ToolGrant into the agent's enabledTools. Sticky
+	// like the other two, and what Remove reads to decide whether to take it back.
+	AddedGrant bool `json:"addedGrant"`
 
 	WiredAt time.Time `json:"wiredAt"`
 
