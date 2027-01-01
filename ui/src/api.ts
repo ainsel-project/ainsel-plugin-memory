@@ -83,12 +83,19 @@ export interface AgentSummary {
   lastUsed: string | null;
 }
 
+// SummaryAgent is one /summaries row. Memories comes from mem0's aggregate
+// entity counts, independently of the activity counts above.
+export interface SummaryAgent extends AgentSummary {
+  memories: number;
+}
+
 // SummariesResponse is GET /summaries: every agent the caller may read, with
-// its counts. Since echoes the window the counts cover (RFC3339) and is null
-// for the whole history, so the page can show what it actually asked about.
+// its activity and stored-memory counts. Since echoes the window the activity
+// counts cover (RFC3339) and is null for the whole history, so the page can
+// show what it actually asked about.
 export interface SummariesResponse {
   since: string | null;
-  agents: AgentSummary[];
+  agents: SummaryAgent[];
 }
 
 // ActivitySource is where an entry came from: the plugin's own log, or a

@@ -8,7 +8,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { failureMessage, getMemories, getSummaries } from './api';
 import { agentLabel } from './api';
-import type { AgentSummary, Memory } from './api';
+import type { Memory, SummaryAgent } from './api';
 import { MemoryList } from './MemoryList';
 
 // MemoriesPage fills the manifest's page "/", which the console mounts at
@@ -18,9 +18,9 @@ import { MemoryList } from './MemoryList';
 //
 // The view is a picker, a search box, and a list. The picker is the hub's
 // agents as /summaries answers them (every agent the caller may read, with
-// its counts), and an agent whose counts are all zero is marked `no memory
-// use` right there in the option — an operator deciding where to look should
-// not have to select each agent to find out it never remembered anything.
+// its activity and stored-memory counts). Agents with memories come first;
+// agents without memories stay visible at the bottom, disabled and marked
+// `no memory use`, so an operator can see which agents have nothing to show.
 // Choosing an agent lists its memories; typing a query and searching asks the
 // same route with `q`, which answers the way the search tool would. The list
 // itself is the console's register table, and each memory's content is markdown
@@ -47,7 +47,7 @@ export function MemoriesPage() {
 
   // The picker's rows and, separately, why they might not be there: a failed
   // overview is the picker's problem, not the list's.
-  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [agents, setAgents] = useState<SummaryAgent[]>([]);
   const [agentsError, setAgentsError] = useState<string | null>(null);
 
   // The chosen agent, the text in the box, and the query actually searched.
@@ -66,7 +66,7 @@ export function MemoriesPage() {
   // The picker as it stands, readable from a callback that outlived the render
   // it was created in — the memories fetch below asks this whether the agent it
   // is about to answer for is still one the page offers.
-  const latestAgents = useRef<AgentSummary[]>([]);
+  const latestAgents = useRef<SummaryAgent[]>([]);
 
   // The overview is asked for when the client arrives and again whenever the
   // operator reaches for the picker. `loadSummaries` is the one read; the
@@ -159,16 +159,19 @@ export function MemoriesPage() {
     };
   }, [api, agent, query]);
 
-  // The counts decide only the marking: an agent that has never searched,
-  // stored, or listed is one the operator is about to learn nothing from, and
-  // the picker says so before the choice is made rather than after.
-  // The option value stays the id; only the label is the display name.
-  const options = agents.map((summary) => ({
+  // Partition stably: agents with memories keep their relative order first,
+  // and empty agents keep theirs at the bottom. The option value stays the id;
+  // only the label and disabled state describe the stored-memory count.
+  const options = [
+    ...agents.filter((summary) => summary.memories > 0),
+    ...agents.filter((summary) => summary.memories === 0),
+  ].map((summary) => ({
     value: summary.agent,
     label:
-      summary.searches + summary.stores + summary.lists === 0
+      summary.memories === 0
         ? `${agentLabel(summary)} (no memory use)`
         : agentLabel(summary),
+    disabled: summary.memories === 0,
   }));
 
   const search = () => setQuery(draft.trim());

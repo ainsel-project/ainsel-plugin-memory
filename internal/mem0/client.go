@@ -43,6 +43,15 @@ type Memory struct {
 	Score     *float64       `json:"score,omitempty"`
 }
 
+// Entity is one aggregate row from mem0's /entities endpoint. TotalMemories is
+// the number of stored memories for the entity, without returning any memory
+// bodies.
+type Entity struct {
+	ID            string `json:"id"`
+	Type          string `json:"type"`
+	TotalMemories int    `json:"total_memories"`
+}
+
 // Client calls a self-hosted mem0 REST server (or any API with the same shape:
 // AInsel's docs/adding-memory.md is the contract). The key is optional — a mem0
 // inside the cluster may not ask for one — and an empty one sends no Authorization
@@ -216,6 +225,35 @@ func (c *Client) List(ctx context.Context, userID string, limit int) ([]Memory, 
 		query.Set("limit", strconv.Itoa(limit))
 	}
 	return c.do(ctx, http.MethodGet, "/memories", query, nil)
+}
+
+// MemoryCounts returns the number of memories mem0 holds for each user entity.
+// AInsel agents are mem0 user_ids, so agent entity rows do not belong in the
+// result. The aggregate /entities route supplies the counts without listing
+// every memory's content.
+func (c *Client) MemoryCounts(ctx context.Context) (map[string]int, error) {
+	var entities []Entity
+	err := c.call(ctx, http.MethodGet, "/entities", nil, nil, func(r io.Reader, status int) error {
+		raw, err := readCapped(r, status, "/entities")
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &entities); err != nil {
+			return fmt.Errorf("mem0 response for /entities (HTTP %d): %w", status, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	counts := make(map[string]int)
+	for _, entity := range entities {
+		if entity.Type == "user" {
+			counts[entity.ID] = entity.TotalMemories
+		}
+	}
+	return counts, nil
 }
 
 // do is the list-shaped calls: send the request and decode the answer as memories.

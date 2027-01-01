@@ -15,6 +15,7 @@ routes:
 | `POST /memories` | `add_memory` |
 | `POST /search` | `search_memories`, the operator search |
 | `GET /memories?user_id=…` | `list_memories`, the Memories view, the dreamer's reads |
+| `GET /entities` | aggregate per-agent memory counts for the Memories picker |
 | `GET /memories/{id}` | reading one memory before a change |
 | `PUT /memories/{id}` | `update_memory`, `merge_memories` |
 | `DELETE /memories/{id}` | `delete_memories` |
@@ -22,8 +23,15 @@ routes:
 mem0's own self-hosted REST server (the `server/` app in the mem0 repository)
 provides them; check that the version you run serves `PUT /memories/{id}`,
 which older servers lack. Run it with a vector store (Qdrant) behind it, in its
-own namespace or release. Two settings on the
-server side are worth getting right before the first memory is written:
+own namespace or release.
+
+`GET /entities` must also be available: `/summaries` uses its aggregate
+`total_memories` counts to order and disable the Memories picker's agents. The
+route returns counts, not memory bodies. Mem0 currently scans at most 10,000
+vector rows and includes expired memories in those counts.
+
+Two settings on the server side are worth getting right before the first memory
+is written:
 
 - **The embedder.** Memories written with one embedder cannot be read back
   with another. The plugin was developed against `BAAI/bge-small-en-v1.5`
