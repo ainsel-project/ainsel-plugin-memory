@@ -1,7 +1,7 @@
 {
   "id": "memory",
   "displayName": "Memory",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Agent memory via mem0, and a look into it from AInsel.",
   "pluginApi": "1.2",
   "ui": {
