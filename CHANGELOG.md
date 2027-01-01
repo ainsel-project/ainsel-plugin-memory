@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/ainsel-project/ainsel-plugin-memory/compare/v0.1.1...v0.2.0) (2027-01-01)
+
+
+### Features
+
+* order memory picker by stored memories ([ad23052](https://github.com/ainsel-project/ainsel-plugin-memory/commit/ad23052ee9385fabb23c03a897d50618000d2598))
+* **ui:** order memory picker by stored memories ([375b5d3](https://github.com/ainsel-project/ainsel-plugin-memory/commit/375b5d360fa859e82bef3b324447eb24fdc33588))
+
+
+### Bug Fixes
+
+* **reconcile:** preserve partial wiring claims ([2a62dae](https://github.com/ainsel-project/ainsel-plugin-memory/commit/2a62dae87d7dabbafaf585bd6223549b2f28ddc3))
+* **setup:** grant mcp__plugin-memory in the agent's enabledTools ([edab5dc](https://github.com/ainsel-project/ainsel-plugin-memory/commit/edab5dc0dafde9315cc861fcd6c80f77a5f5bffb))
+* **setup:** grant mcp__plugin-memory in the agent's enabledTools ([0ab8fa8](https://github.com/ainsel-project/ainsel-plugin-memory/commit/0ab8fa87d71a33bbec0bd65aaffe2d69bd3de6df)), refs [#10](https://github.com/ainsel-project/ainsel-plugin-memory/issues/10)
+
 ## [0.1.1](https://github.com/ainsel-project/ainsel-plugin-memory/compare/v0.1.0...v0.1.1) (2026-12-29)
 
 

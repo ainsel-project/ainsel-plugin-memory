@@ -4,5 +4,5 @@ description: >-
   Memory plugin for AInsel (agent memory via mem0, and a look into it from
   AInsel)
 type: application
-version: 0.1.1
-appVersion: 0.1.1
+version: 0.2.0
+appVersion: 0.2.0
