@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/ainsel-project/ainsel-plugin-memory/content"
@@ -35,9 +36,14 @@ const noKeyMessage = "enter the key to cover new agents"
 const refusedHint = "the hub refused — approve the plugin's agents:write / triggers:write permissions and give it writer group access"
 
 // LLMFingerprint is the provider|model|url a dreamer made from the settings runs on, as
-// a binding records it (dream.Binding.LLM).
+// a binding records it (dream.Binding.LLM). An output limit is appended only when one is
+// set, so bindings recorded before the setting existed still match.
 func LLMFingerprint(s settings.Settings) string {
-	return fingerprint(s.Provider, s.Model, s.CustomURL)
+	fp := fingerprint(s.Provider, s.Model, s.CustomURL)
+	if s.MaxOutputTokens > 0 {
+		fp += "|" + strconv.Itoa(s.MaxOutputTokens)
+	}
+	return fp
 }
 
 func fingerprint(provider, model, customURL string) string {
@@ -330,6 +336,7 @@ func (c *converger) refresh(ctx context.Context, b dream.Binding) DreamOutcome {
 	}
 	if err := c.hub.UpdateDreamerLLM(ctx, c.bg, b.Dreamer, DreamerAgent{
 		Provider: c.s.Provider, Model: c.s.Model, CustomURL: c.s.CustomURL, APIKey: key,
+		MaxOutputTokens: c.s.MaxOutputTokens,
 	}); err != nil {
 		return failed(b.Target, "updating the dreamer's model: "+describeCreateFailure(err))
 	}
@@ -356,16 +363,17 @@ func (c *converger) create(ctx context.Context, target AgentState) DreamOutcome 
 		return DreamOutcome{AgentID: target.ID, Status: "blocked", Message: noKeyMessage}
 	}
 	dreamerID, err := c.hub.CreateAgent(ctx, c.bg, DreamerAgent{
-		Name:        "dreamer-" + target.ID,
-		DisplayName: "Dreamer for " + target.Name,
-		GroupID:     target.GroupID,
-		ImageID:     target.ImageID,
-		PersonaText: content.DreamerPersona(),
-		Provider:    c.s.Provider,
-		Model:       c.s.Model,
-		Skills:      []string{DreamSkillName},
-		APIKey:      key,
-		CustomURL:   c.s.CustomURL,
+		Name:            "dreamer-" + target.ID,
+		DisplayName:     "Dreamer for " + target.Name,
+		GroupID:         target.GroupID,
+		ImageID:         target.ImageID,
+		PersonaText:     content.DreamerPersona(),
+		Provider:        c.s.Provider,
+		Model:           c.s.Model,
+		Skills:          []string{DreamSkillName},
+		APIKey:          key,
+		CustomURL:       c.s.CustomURL,
+		MaxOutputTokens: c.s.MaxOutputTokens,
 	})
 	if err != nil {
 		return failed(target.ID, "creating the dreamer agent: "+describeCreateFailure(err))

@@ -224,7 +224,7 @@ func TestUpdateSettingsKeepsTheKeyWriteOnly(t *testing.T) {
 
 	const key = "sk-very-secret-dreaming-key"
 	msg := callWith(t, asOperator, srv.URL, 1, "tools/call", map[string]any{
-		"name": toolUpdateSettings, "arguments": map[string]any{"api_key": key, "provider": "openai"},
+		"name": toolUpdateSettings, "arguments": map[string]any{"api_key": key, "provider": "openai", "max_output_tokens": 32768},
 	})
 	text, isErr := toolText(t, msg.Result)
 	if isErr {
@@ -232,6 +232,9 @@ func TestUpdateSettingsKeepsTheKeyWriteOnly(t *testing.T) {
 	}
 	if strings.Contains(text, key) || !strings.Contains(text, `"keySet":true`) {
 		t.Errorf("update answer %s: want keySet true and no key", text)
+	}
+	if !strings.Contains(text, `"maxOutputTokens":32768`) {
+		t.Errorf("update answer %s: want the output limit", text)
 	}
 
 	msg = callWith(t, asOperator, srv.URL, 2, "tools/call", map[string]any{"name": toolGetSettings})

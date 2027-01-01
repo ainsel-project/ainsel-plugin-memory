@@ -31,16 +31,19 @@ type Settings struct {
 	// Dreaming: one setting for the whole platform. KeyCipher and KeyNonce hold the
 	// sealed LLM key (never the plain key) and are never sent by the API; KeyVersion
 	// counts key changes so a binding can tell its credential is stale.
-	DreamingOn   bool   `json:"dreamingOn"`
-	Provider     string `json:"provider"`
-	Model        string `json:"model"`
-	CustomURL    string `json:"customUrl"`
-	KeyCipher    string `json:"keyCipher,omitempty"`
-	KeyNonce     string `json:"keyNonce,omitempty"`
-	KeyVersion   int    `json:"keyVersion"`
-	Frequency    string `json:"frequency"`
-	StartTime    string `json:"startTime"`
-	StartWeekday int    `json:"startWeekday"`
+	DreamingOn bool   `json:"dreamingOn"`
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	CustomURL  string `json:"customUrl"`
+	// MaxOutputTokens caps one reply of a dreamer's model, thinking included; 0 leaves
+	// the hub's default in place.
+	MaxOutputTokens int    `json:"maxOutputTokens"`
+	KeyCipher       string `json:"keyCipher,omitempty"`
+	KeyNonce        string `json:"keyNonce,omitempty"`
+	KeyVersion      int    `json:"keyVersion"`
+	Frequency       string `json:"frequency"`
+	StartTime       string `json:"startTime"`
+	StartWeekday    int    `json:"startWeekday"`
 }
 
 // Store keeps the settings table on the same SQLite file as the activity log, the
@@ -171,14 +174,15 @@ func (s *Store) Update(ctx context.Context, by string, fn func(*Settings)) (Sett
 		return Settings{}, fmt.Errorf("settings: cannot encode excluded: %w", err)
 	}
 	for key, val := range map[string]any{
-		"dreamingOn":   v.DreamingOn,
-		"provider":     v.Provider,
-		"model":        v.Model,
-		"customUrl":    v.CustomURL,
-		"keyVersion":   v.KeyVersion,
-		"frequency":    v.Frequency,
-		"startTime":    v.StartTime,
-		"startWeekday": v.StartWeekday,
+		"dreamingOn":      v.DreamingOn,
+		"provider":        v.Provider,
+		"model":           v.Model,
+		"customUrl":       v.CustomURL,
+		"maxOutputTokens": v.MaxOutputTokens,
+		"keyVersion":      v.KeyVersion,
+		"frequency":       v.Frequency,
+		"startTime":       v.StartTime,
+		"startWeekday":    v.StartWeekday,
 	} {
 		if raw[key], err = json.Marshal(val); err != nil {
 			return Settings{}, fmt.Errorf("settings: cannot encode %s: %w", key, err)

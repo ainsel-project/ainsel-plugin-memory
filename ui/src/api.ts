@@ -383,6 +383,7 @@ export interface SettingsPatch {
   provider?: string;
   model?: string;
   customUrl?: string;
+  maxOutputTokens?: number;
   apiKey?: string;
   frequency?: DreamingFrequency;
   startTime?: string;
@@ -418,6 +419,8 @@ export interface DreamingSettings {
   provider: string;
   model: string;
   customUrl: string;
+  // 0 is the hub's default. Absent from a backend older than the field.
+  maxOutputTokens?: number;
   keySet: boolean;
   dreamingKeyConfigured: boolean;
   keyUnreadable: boolean;

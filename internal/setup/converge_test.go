@@ -679,3 +679,39 @@ func TestAdoptionKeepsTheURLOnlyForCustom(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputLimitReachesExistingAndNewDreamers(t *testing.T) {
+	binds, box := dreamStore(t), testBox(t)
+	s := dreamingOn(t, box)
+	hub := boundHub(t, binds, 1, "anthropic|m1|") // as recorded before the setting existed
+	store := wiredFor(t, hub)
+	if out := converge(t, hub, binds, store, box, s); len(out) != 0 {
+		t.Fatalf("pass without a limit = %+v, want the old fingerprint to match", out)
+	}
+
+	s.MaxOutputTokens = 32768
+	converge(t, hub, binds, store, box, s)
+	if len(hub.LLMUpdates) != 2 {
+		t.Fatalf("updates = %+v, want one per dreamer", hub.LLMUpdates)
+	}
+	for _, u := range hub.LLMUpdates {
+		if u.Req.MaxOutputTokens != 32768 {
+			t.Errorf("update = %+v, want the limit", u)
+		}
+	}
+	if out := converge(t, hub, binds, store, box, s); len(out) != 0 {
+		t.Errorf("second pass = %+v, want nothing", out)
+	}
+
+	binds2 := dreamStore(t)
+	hub2 := convergeHub()
+	converge(t, hub2, binds2, wiredFor(t, hub2), box, s)
+	if len(hub2.CreatedAgents) == 0 {
+		t.Fatal("no dreamer created")
+	}
+	for _, a := range hub2.CreatedAgents {
+		if a.MaxOutputTokens != 32768 {
+			t.Errorf("created %+v, want the limit", a)
+		}
+	}
+}

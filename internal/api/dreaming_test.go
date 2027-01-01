@@ -319,17 +319,24 @@ func TestScheduleOrKeyOnlyChangesKickTheLoop(t *testing.T) {
 func TestScheduleFieldsAreValidatedEvenWithDreamingOff(t *testing.T) {
 	e := newDreamEnv(t, true)
 	for body, field := range map[string]string{
-		`{"frequency":"hourly"}`: "frequency",
-		`{"startTime":"25:00"}`:  "startTime",
-		`{"startWeekday":9}`:     "startWeekday",
+		`{"frequency":"hourly"}`:  "frequency",
+		`{"startTime":"25:00"}`:   "startTime",
+		`{"startWeekday":9}`:      "startWeekday",
+		`{"maxOutputTokens":512}`: "maxOutputTokens",
 	} {
 		rec := e.put(t, body)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), field) {
 			t.Errorf("%s = %d %s, want 400 naming %s", body, rec.Code, rec.Body, field)
 		}
 	}
-	if s, _ := e.set.Get(context.Background()); s.Frequency != "" || s.StartTime != "" || s.StartWeekday != 0 {
-		t.Errorf("a refused schedule was stored: %+v", s)
+	if s, _ := e.set.Get(context.Background()); s.Frequency != "" || s.StartTime != "" || s.StartWeekday != 0 || s.MaxOutputTokens != 0 {
+		t.Errorf("a refused setting was stored: %+v", s)
+	}
+	if rec := e.put(t, `{"maxOutputTokens":32768}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"maxOutputTokens":32768`) {
+		t.Errorf("limit = %d %s, want it stored and returned", rec.Code, rec.Body)
+	}
+	if s, _ := e.set.Get(context.Background()); s.MaxOutputTokens != 32768 {
+		t.Errorf("stored limit = %d, want 32768", s.MaxOutputTokens)
 	}
 }
 

@@ -491,6 +491,17 @@ type DreamerAgent struct {
 	APIKey string `json:"-"`
 	// CustomURL is the base URL of a "custom" provider; ignored for the others.
 	CustomURL string
+	// MaxOutputTokens caps one model reply; 0 is not sent, which leaves the hub's value.
+	MaxOutputTokens int
+}
+
+// llmBody is the request's llm block.
+func (a DreamerAgent) llmBody() map[string]any {
+	llm := map[string]any{"provider": a.Provider, "model": a.Model}
+	if a.MaxOutputTokens > 0 {
+		llm["maxOutputTokens"] = a.MaxOutputTokens
+	}
+	return llm
 }
 
 // LogValue is every field but the key.
@@ -500,7 +511,7 @@ func (a DreamerAgent) LogValue() slog.Value {
 		slog.String("groupId", a.GroupID), slog.String("imageId", a.ImageID),
 		slog.String("provider", a.Provider), slog.String("model", a.Model),
 		slog.Any("skills", a.Skills), slog.Any("enabledTools", a.EnabledTools),
-		slog.String("customUrl", a.CustomURL), slog.Bool("apiKeySet", a.APIKey != ""),
+		slog.String("customUrl", a.CustomURL), slog.Int("maxOutputTokens", a.MaxOutputTokens), slog.Bool("apiKeySet", a.APIKey != ""),
 	)
 }
 
@@ -576,7 +587,7 @@ func (h *HTTPHub) CreateAgent(ctx context.Context, credential string, req Dreame
 		"name":         name,
 		"groupId":      req.GroupID,
 		"imageRef":     map[string]string{"name": req.ImageID},
-		"llm":          map[string]string{"provider": req.Provider, "model": req.Model},
+		"llm":          req.llmBody(),
 		"persona":      map[string]string{"text": req.PersonaText},
 		"enabledTools": nonNil(req.EnabledTools),
 		"skills":       nonNil(req.Skills),
@@ -652,7 +663,7 @@ func (h *HTTPHub) UpdateDreamerLLM(ctx context.Context, credential, agentID stri
 		return err
 	}
 	body := map[string]any{
-		"llm": map[string]string{"provider": req.Provider, "model": req.Model},
+		"llm": req.llmBody(),
 	}
 	// The key is omitted when empty: the hub then keeps the secret it already holds.
 	if req.Provider == "custom" {

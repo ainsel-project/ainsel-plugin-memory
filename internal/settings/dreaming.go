@@ -18,6 +18,17 @@ const (
 	defaultStartTime = "02:00"
 )
 
+// MinMaxOutputTokens is the smallest output limit the hub's Agent schema accepts.
+const MinMaxOutputTokens = 1024
+
+// ValidateMaxOutputTokens accepts 0 (the hub's default) or a limit the hub takes.
+func ValidateMaxOutputTokens(n int) error {
+	if n != 0 && n < MinMaxOutputTokens {
+		return fmt.Errorf("maxOutputTokens must be at least %d, or 0 for the default", MinMaxOutputTokens)
+	}
+	return nil
+}
+
 // KeySet reports whether a sealed LLM key is stored.
 func (s Settings) KeySet() bool { return s.KeyCipher != "" && s.KeyNonce != "" }
 
@@ -43,6 +54,9 @@ func ValidateDreaming(s Settings) error {
 		return errors.New("model is required")
 	}
 	if err := provider.Validate(s.Provider, s.CustomURL); err != nil {
+		return err
+	}
+	if err := ValidateMaxOutputTokens(s.MaxOutputTokens); err != nil {
 		return err
 	}
 	return ValidateSchedule(s)
