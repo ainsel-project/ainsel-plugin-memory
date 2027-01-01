@@ -63,7 +63,7 @@ type setupTools struct {
 
 func getSettingsTool() mcp.Tool {
 	return mcp.NewTool(toolGetSettings,
-		mcp.WithDescription("Read the memory plugin's platform-wide settings: memory for all agents and its exclusions, and dreaming (on/off, provider, model, custom URL, schedule). Admins only. The dreaming API key is never returned; keySet says whether one is stored."),
+		mcp.WithDescription("Read the memory plugin's platform-wide settings: memory for all agents and its exclusions, and dreaming (on/off, provider, model, custom URL, output limit, schedule). Admins only. The dreaming API key is never returned; keySet says whether one is stored."),
 		readOnlyHints(),
 	)
 }
@@ -78,6 +78,7 @@ func updateSettingsTool() mcp.Tool {
 		mcp.WithString("provider", mcp.Description("The dreaming model's provider, as the Setup page lists it.")),
 		mcp.WithString("model", mcp.Description("The dreaming model.")),
 		mcp.WithString("custom_url", mcp.Description("Base URL for a custom, OpenAI-compatible provider.")),
+		mcp.WithNumber("max_output_tokens", mcp.Description("Most tokens one reply of the dreaming model may use, thinking included. At least 1024; 0 leaves the hub's default.")),
 		mcp.WithString("api_key", mcp.Description("The provider's API key. Write-only: it is sealed and never shown again.")),
 		mcp.WithString("frequency", mcp.Description("How often dreaming runs: daily, every-2-days or weekly.")),
 		mcp.WithString("start_time", mcp.Description("When a round starts, HH:MM.")),
@@ -137,7 +138,7 @@ func (t setupTools) updateSettings(ctx context.Context, req mcp.CallToolRequest)
 	body := map[string]any{}
 	for arg, field := range map[string]string{
 		"memory_all": "memoryAll", "exclude_add": "excludeAdd", "exclude_remove": "excludeRemove",
-		"dreaming_on": "dreamingOn", "provider": "provider", "model": "model", "custom_url": "customUrl",
+		"dreaming_on": "dreamingOn", "provider": "provider", "model": "model", "custom_url": "customUrl", "max_output_tokens": "maxOutputTokens",
 		"api_key": "apiKey", "frequency": "frequency", "start_time": "startTime", "start_weekday": "startWeekday",
 	} {
 		if v, ok := args[arg]; ok && v != nil {
@@ -152,6 +153,12 @@ func (t setupTools) updateSettings(ctx context.Context, req mcp.CallToolRequest)
 			return mcp.NewToolResultError("start_weekday must be a whole number"), nil
 		}
 		body["startWeekday"] = int(wd)
+	}
+	if n, ok := body["maxOutputTokens"].(float64); ok {
+		if n != float64(int(n)) {
+			return mcp.NewToolResultError("max_output_tokens must be a whole number"), nil
+		}
+		body["maxOutputTokens"] = int(n)
 	}
 	return t.replay(ctx, http.MethodPut, "/api/setup/settings", nil, body), nil
 }

@@ -145,6 +145,7 @@ interface Draft {
   provider: string;
   model: string;
   customUrl: string;
+  maxOutputTokens: string;
   apiKey: string;
   frequency: DreamingFrequency;
   time: string;
@@ -161,6 +162,9 @@ function draftOf(settings: MemorySettings): Draft {
     provider: settings.provider ?? '',
     model: settings.model ?? '',
     customUrl: settings.customUrl ?? '',
+    maxOutputTokens: settings.maxOutputTokens
+      ? String(settings.maxOutputTokens)
+      : '',
     apiKey: '',
     frequency: settings.frequency ?? 'daily',
     time: local.time,
@@ -355,6 +359,7 @@ export function DreamingPage() {
       dreamingOn: draft.on,
       model: draft.model.trim(),
       customUrl: draft.provider === 'custom' ? draft.customUrl.trim() : '',
+      maxOutputTokens: Number(draft.maxOutputTokens),
       frequency: draft.frequency,
       startTime: utc.time,
       startWeekday: utc.weekday,
@@ -490,6 +495,15 @@ export function DreamingPage() {
               />
             )}
             <input
+              type="number"
+              min={1024}
+              aria-label="Max output tokens"
+              placeholder="max output tokens (default)"
+              value={draft.maxOutputTokens}
+              onChange={(e) => set({ maxOutputTokens: e.target.value })}
+              disabled={busy}
+            />
+            <input
               type="password"
               autoComplete="off"
               aria-label="API key"
@@ -526,7 +540,9 @@ export function DreamingPage() {
           </div>
           <p className="memory-setup-status text-muted">
             Start time is shown in your local time. A round dreams one agent at
-            a time, so the last one may start well after the start time.
+            a time, so the last one may start well after the start time. Max
+            output tokens caps one model reply, thinking included; raise it if
+            dreams are cut off.
           </p>
           <div className="memory-setup-controls cluster">
             <Button

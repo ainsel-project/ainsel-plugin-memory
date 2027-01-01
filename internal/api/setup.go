@@ -372,6 +372,7 @@ type settingsView struct {
 	Provider              string `json:"provider"`
 	Model                 string `json:"model"`
 	CustomURL             string `json:"customUrl"`
+	MaxOutputTokens       int    `json:"maxOutputTokens"`
 	KeySet                bool   `json:"keySet"`
 	DreamingKeyConfigured bool   `json:"dreamingKeyConfigured"`
 	KeyUnreadable         bool   `json:"keyUnreadable"`
@@ -388,7 +389,7 @@ var errNoDreamingKey = &answerError{status: http.StatusConflict, message: "dream
 func dreamingFieldsDiffer(a, b settings.Settings) bool {
 	a, b = a.Normalize(), b.Normalize()
 	return a.DreamingOn != b.DreamingOn || a.Provider != b.Provider || a.Model != b.Model ||
-		a.CustomURL != b.CustomURL || a.KeyVersion != b.KeyVersion || a.Frequency != b.Frequency ||
+		a.CustomURL != b.CustomURL || a.MaxOutputTokens != b.MaxOutputTokens || a.KeyVersion != b.KeyVersion || a.Frequency != b.Frequency ||
 		a.StartTime != b.StartTime || a.StartWeekday != b.StartWeekday
 }
 
@@ -423,7 +424,7 @@ func registerSettings(mux *http.ServeMux, hub setup.Hub, store *setup.Store, bin
 		}
 		n := v.Normalize()
 		out := settingsView{MemoryAll: v.MemoryAll, Excluded: make([]excludedView, 0, len(v.Excluded)), UpdatedAt: v.UpdatedAt, UpdatedBy: v.UpdatedBy,
-			DreamingOn: v.DreamingOn, Provider: v.Provider, Model: v.Model, CustomURL: v.CustomURL,
+			DreamingOn: v.DreamingOn, Provider: v.Provider, Model: v.Model, CustomURL: v.CustomURL, MaxOutputTokens: v.MaxOutputTokens,
 			KeySet: v.KeySet(), DreamingKeyConfigured: box != nil,
 			Frequency: n.Frequency, StartTime: n.StartTime, StartWeekday: v.StartWeekday}
 		if v.KeySet() && box != nil {
@@ -465,14 +466,15 @@ func registerSettings(mux *http.ServeMux, hub setup.Hub, store *setup.Store, bin
 				ExcludeAdd    []string  `json:"excludeAdd"`
 				ExcludeRemove []string  `json:"excludeRemove"`
 
-				DreamingOn   *bool   `json:"dreamingOn"`
-				Provider     *string `json:"provider"`
-				Model        *string `json:"model"`
-				CustomURL    *string `json:"customUrl"`
-				APIKey       *string `json:"apiKey"`
-				Frequency    *string `json:"frequency"`
-				StartTime    *string `json:"startTime"`
-				StartWeekday *int    `json:"startWeekday"`
+				DreamingOn      *bool   `json:"dreamingOn"`
+				Provider        *string `json:"provider"`
+				Model           *string `json:"model"`
+				CustomURL       *string `json:"customUrl"`
+				MaxOutputTokens *int    `json:"maxOutputTokens"`
+				APIKey          *string `json:"apiKey"`
+				Frequency       *string `json:"frequency"`
+				StartTime       *string `json:"startTime"`
+				StartWeekday    *int    `json:"startWeekday"`
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, maxSettingsBody)
 			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -531,6 +533,9 @@ func registerSettings(mux *http.ServeMux, hub setup.Hub, store *setup.Store, bin
 				if in.CustomURL != nil {
 					s.CustomURL = strings.TrimSpace(*in.CustomURL)
 				}
+				if in.MaxOutputTokens != nil {
+					s.MaxOutputTokens = *in.MaxOutputTokens
+				}
 				if in.Frequency != nil {
 					s.Frequency = *in.Frequency
 				}
@@ -583,6 +588,9 @@ func registerSettings(mux *http.ServeMux, hub setup.Hub, store *setup.Store, bin
 					if err := settings.ValidateSchedule(next); err != nil {
 						return badRequest(err.Error())
 					}
+				}
+				if err := settings.ValidateMaxOutputTokens(next.MaxOutputTokens); err != nil {
+					return badRequest(err.Error())
 				}
 				if !next.DreamingOn {
 					return nil

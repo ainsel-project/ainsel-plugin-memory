@@ -246,6 +246,23 @@ describe('DreamingPage', () => {
     expect(document.body.textContent).not.toContain('sk-secret');
   });
 
+  it('sends the output limit, and 0 when the box is empty', async () => {
+    stub();
+    renderPage();
+    const limit = (await screen.findByLabelText(
+      'Max output tokens',
+    )) as HTMLInputElement;
+    expect(limit.value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(put.mock.calls[0][1]).toMatchObject({ maxOutputTokens: 0 });
+
+    fireEvent.change(limit, { target: { value: '32768' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    expect(put.mock.calls[1][1]).toMatchObject({ maxOutputTokens: 32768 });
+  });
+
   it('start time is converted to UTC', async () => {
     stub();
     renderPage();

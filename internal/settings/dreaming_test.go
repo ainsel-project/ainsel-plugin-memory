@@ -25,6 +25,7 @@ func TestValidateNamesTheMissingField(t *testing.T) {
 		{"model", func(s *Settings) { s.Model = "" }, "model is required"},
 		{"unknown provider", func(s *Settings) { s.Provider = "nope" }, "nope"},
 		{"custom url", func(s *Settings) { s.Provider = "custom" }, "url"},
+		{"output limit", func(s *Settings) { s.MaxOutputTokens = 512 }, "maxOutputTokens"},
 		{"frequency", func(s *Settings) { s.Frequency = "hourly" }, "frequency"},
 		{"time", func(s *Settings) { s.StartTime = "25:00" }, "startTime"},
 		{"weekday", func(s *Settings) { s.StartWeekday = 7 }, "startWeekday"},

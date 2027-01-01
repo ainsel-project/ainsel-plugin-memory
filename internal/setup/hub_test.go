@@ -469,14 +469,18 @@ func TestUpdateDreamerLLMBody(t *testing.T) {
 	if len(r.body) != 2 {
 		t.Fatalf("body has extra fields: %v", r.body)
 	}
-	// An empty key leaves the block out entirely.
+	// An empty key leaves the block out entirely; a limit is sent once set.
 	d := dreamer("anthropic")
+	d.MaxOutputTokens = 32768
 	d.APIKey = ""
 	if err := h.UpdateDreamerLLM(context.Background(), "c", "agent-1", d); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := (*seen)[1].body["anthropic"]; ok {
 		t.Fatalf("a keyless update must not carry the provider block: %v", (*seen)[1].body)
+	}
+	if got := (*seen)[1].body["llm"].(map[string]any)["maxOutputTokens"]; got != float64(32768) {
+		t.Fatalf("maxOutputTokens = %v, want 32768", got)
 	}
 }
 
